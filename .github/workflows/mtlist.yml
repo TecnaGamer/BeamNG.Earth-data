@@ -1,0 +1,57 @@
+# Publishes one Mapterhorn release's pinned file list to the tile host: dem/mapterhorn/<release>/download_urls.json
+# (server/mtrelease.py LIST_PATH; the client reads this pinned copy before Mapterhorn's live list).
+# The list is a reviewed file in this repository, staged by tools/mirror_mt_release.py in BeamNG.Earth:
+# mtlists/<release>/download_urls.json. Manual only: Actions -> mtlist -> Run workflow.
+#   release: the Mapterhorn release (x.y.z); the file's own "version" must equal it
+#   sha256:  the file's expected SHA-256 (the run stops if the committed file differs)
+# Secrets (repo settings): R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY (as dem.yml).
+name: mtlist
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Mapterhorn release (x.y.z)"
+        default: "0.0.13"
+      sha256:
+        description: "expected SHA-256 of mtlists/<release>/download_urls.json"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  BUCKET: bnge-tiles
+  AWS_DEFAULT_REGION: auto
+  AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+  AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+      - name: Check and upload the list
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          RELEASE: ${{ github.event.inputs.release }}
+          SHA256: ${{ github.event.inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad release: $RELEASE"; exit 1; }
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "bad sha256"; exit 1; }
+          F="mtlists/$RELEASE/download_urls.json"
+          echo "$SHA256  $F" | sha256sum -c -
+          python3 - "$F" "$RELEASE" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          if str(d.get("version")) != sys.argv[2]:
+              raise SystemExit(f"list version {d.get('version')} is not {sys.argv[2]}")
+          print("list ok:", sys.argv[2], len(d.get("items", [])), "items")
+          PY
+          KEY="dem/mapterhorn/$RELEASE/download_urls.json"
+          aws s3 cp "$F" "s3://$BUCKET/$KEY" --endpoint-url "$R2" --only-show-errors \
+            --content-type application/json --cache-control "public, max-age=31536000, immutable"
+          echo "uploaded $KEY ($SHA256)" | tee -a "$GITHUB_STEP_SUMMARY"
