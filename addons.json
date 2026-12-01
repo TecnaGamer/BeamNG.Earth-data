@@ -55,6 +55,41 @@
         "lan": true
       },
       "minEarth": "1.9.0"
+    },
+    {
+      "id": "earth-bus-routes",
+      "name": "Earth Bus Routes",
+      "author": "Robitnik",
+      "repo": "Robitnik/earth-bus-routes",
+      "kind": "beamng-mod",
+      "summary": "Drive real bus lines anywhere on Earth: stops, routes and timetables from OpenStreetMap and GTFS, passengers, stop announcements, a HUD, shifts and multi-bus duties with a dispatcher, a career, your own routes. Needs its data service (the next entry).",
+      "licence": "MIT",
+      "asset": "^earth_bus_routes\\.zip$",
+      "modFile": "earth-bus-routes.zip",
+      "uiApps": [
+        "EarthBusHud"
+      ],
+      "trust": "latest",
+      "reviewed": [],
+      "minEarth": "1.10.0-beta"
+    },
+    {
+      "id": "earth-bus-routes-data",
+      "name": "Earth Bus Routes data service",
+      "author": "Robitnik",
+      "repo": "Robitnik/earth-bus-routes-data",
+      "kind": "companion",
+      "summary": "The helper Earth Bus Routes needs: finds bus stops, routes, roads and timetables (OpenStreetMap, OSRM, Photon, GTFS) and reads the stop announcements aloud; keeps the answers on disk. Runs beside the game.",
+      "licence": "MIT",
+      "asset": "^bus_routes_data\\.py$",
+      "note": "A program beside the game, standard-library Python. It listens on 127.0.0.1 only (port 47630). It asks the public OpenStreetMap servers (Overpass, OSRM, Photon) one request at a time, and downloads on first use: the route database from GitHub, GeoNames town lists, Czechia's timetables (about 130 MB) and Piper text-to-speech voices.",
+      "trust": "latest",
+      "reviewed": [],
+      "run": {
+        "args": [],
+        "port": 47630
+      },
+      "minEarth": "1.10.0-beta"
     }
   ]
 }
