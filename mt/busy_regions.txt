@@ -1,0 +1,36 @@
+# Mapterhorn's regional archives (zoom-6 tiles, download_urls.json release 0.0.13) the mt-bindings workflow binds
+# first, in this order, when its "names" input is blank: the regions holding the project's most used places. A run
+# takes them in order up to its max_gb (default 500 GB a mirror) and skips those bound before, so running it again
+# goes on down the list. Sizes are Mapterhorn's (GB = 10^9 bytes), each read whole once per mirror.
+#
+# The ranking (no player location data used): BeamNG.Earth tools/build_decisions.py TEST_PLACES (the decision
+# archives' and the test drives' places), docs/PLACES.md's benchmarks, the first-run saved places (places.lua SEED;
+# Mount Whitney the default start) and the prominent cities of @top:200 (server/data/world_labels.json.gz) in each.
+
+# --- first batch: 449.8 GB ---------------------------------------------------------------------------------------
+6-18-24     #  67.5 GB  Baltimore (Fells Point: TEST_PLACES fells, PLACES.md, SEED), New York (TEST_PLACES manhattan), Washington DC
+6-10-25     #  39.5 GB  Mount Whitney (the default start; PLACES.md, SEED), Kern River (PLACES.md, SEED), Los Angeles
+6-12-24     # 138.4 GB  Monument Valley, AZ/UT state line, Kayenta (3 PLACES.md rows, 2 SEED), Salt Lake City
+6-11-25     # 102.1 GB  I-10 west of Phoenix (TEST_PLACES i10: high-speed drives), San Diego
+6-56-25     #  65.6 GB  Mount Fuji (SEED), Tokyo, Osaka
+6-58-38     #   3.5 GB  Blue Mountains (SEED), Sydney
+6-35-22     #  33.2 GB  Pecs, Hungary (SEED)
+
+# --- second batch: 752.1 GB (two runs at 500 GB) -----------------------------------------------------------------
+6-10-24     # 112.6 GB  El Capitan, Yosemite (SEED), San Francisco
+6-13-24     #  87.7 GB  Pikes Peak (SEED), Denver
+6-10-22     # 103.5 GB  Seattle, Portland
+6-17-23     #  42.1 GB  Toronto, Detroit
+6-18-22     #  27.0 GB  Ottawa, Montreal
+6-17-27     #  26.6 GB  Miami
+6-34-20     #  59.5 GB  Berlin, Copenhagen
+6-16-23     #  62.6 GB  Chicago
+6-19-23     #  65.2 GB  Boston
+6-31-21     #  50.7 GB  London
+6-12-25     # 114.6 GB  Phoenix
+
+# --- then: 614.9 GB alone ----------------------------------------------------------------------------------------
+# Stelvio Pass (TEST_PLACES stelvio, SEED) and Geneva: the largest archive of the release. build_mt_bindings.py at
+# 5776353e reads one 64 MB range at a time per archive; at ~30 MB/s that is ~5.7 h, past a job's 6 h limit with
+# setup. Needs the tool to read a few ranges ahead (as build_mt_packs.py md5 does: ~112 MB/s, ~1.5 h) first.
+6-33-22     # 614.9 GB  Stelvio Pass, Geneva

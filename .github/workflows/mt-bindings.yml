@@ -1,0 +1,244 @@
+# Candidate entries for the binding file of Mapterhorn's regional archives (zooms 13+, one per zoom-6 tile):
+# dem/mapterhorn/archives.json on the tile host, which BeamNG.Earth (server/mtarchive.py; HOSTING.md "Mapterhorn
+# elevation") needs before it reads an archive from a mirror. Each named archive's copy on one mirror is read whole
+# through MD5 by tools/build_mt_bindings.py (this repo's copy of BeamNG.Earth's reviewed builder, run on BeamNG.Earth's
+# server/ at CODE_SHA); a copy whose MD5 is the pinned file list's gets its ETag recorded.
+#
+# ARTIFACT ONLY: no secret beyond GITHUB_TOKEN (read-only), nothing uploaded anywhere. The product is the artifact
+# mt-candidate-a<attempt>: the live file as prep read it plus the new entries, every live entry unchanged. It is
+# checked again and uploaded BY HAND (the job summary's steps: verify.py, a conditional PUT against the base's ETag).
+# Manual only: Actions -> mt-bindings -> Run workflow.
+#   names:   zoom-6 regions, explicit ("6-18-24 6-10-25"); one already in the live file is skipped
+#   mirror:  ONE mirror a run (source.coop, or mapterhorn = download.mapterhorn.com, Mapterhorn's own server)
+#   jobs:    build jobs (4 at once, 3 archives hashed at once each: at most 12 streams from the mirror)
+#   max_gb:  bytes a run reads at most (the names' order kept; 0: no limit)
+# Pinned: the file list is mt/download_urls-0.0.13.json (MD5 LIST_MD5, checked before every use; nothing reads
+# Mapterhorn's live list); server/ at CODE_SHA. Reruns ("Re-run failed jobs") keep finished shards and carry a failed
+# shard's validated parts into its next attempt; every artifact name carries the attempt.
+name: mt-bindings
+
+on:
+  workflow_dispatch:
+    inputs:
+      names:
+        description: 'zoom-6 regions, explicit: "6-18-24 6-10-25"'
+        required: true
+      mirror:
+        description: "the one mirror to bind"
+        type: choice
+        options: ["source.coop", "mapterhorn"]
+        default: "source.coop"
+      jobs:
+        description: "build jobs (4 run at once, 3 archives each at once)"
+        default: "12"
+      max_gb:
+        description: "GB a run reads at most (0: no limit)"
+        default: "0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mt-bindings
+  cancel-in-progress: false
+
+env:
+  CODE_REPO: TecnaGamer/BeamNG.Earth
+  # (the commit of the reviewed tools/build_mt_bindings.py; its server/ is what the vendored builder and the client
+  # parser round trip run on)
+  CODE_SHA: 1e5af76867fb1a3d4a582fc4e0fa4df337561598
+  LIST: mt/download_urls-0.0.13.json
+  LIST_MD5: 7ff7e651cedb321df843074a37d3eafa
+  CDN: https://tiles.tgforever.net
+  KEY: dem/mapterhorn/archives.json
+
+jobs:
+  prep:
+    # the live binding file (read once: the base of the whole run), the regions still to bind
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      entries: ${{ steps.plan.outputs.entries }}
+      hosts: ${{ steps.plan.outputs.hosts }}
+      art: ${{ steps.plan.outputs.art }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          persist-credentials: false
+      - id: plan
+        name: "The base and the regions to hash, in jobs of about equal bytes"
+        env:
+          NAMES: ${{ github.event.inputs.names }}
+          MIRROR: ${{ github.event.inputs.mirror }}
+          JOBS: ${{ github.event.inputs.jobs }}
+          MAX_GB: ${{ github.event.inputs.max_gb }}
+        run: |
+          set -euo pipefail
+          [[ "$NAMES" =~ ^[0-9a-z.\ -]+$ && "$MIRROR" =~ ^(source\.coop|mapterhorn)$ && "$JOBS" =~ ^[0-9]{1,2}$ \
+             && "$MAX_GB" =~ ^[0-9]{1,5}$ ]] || { echo "::error::bad inputs"; exit 1; }
+          echo "$LIST_MD5  $LIST" | md5sum -c --quiet
+          mkdir -p prep
+          # (the live file over HTTPS: a 404 is "none yet", a creation; anything else stops the run)
+          code=$(curl -sS -L --retry 5 --max-filesize 1048576 -A "BeamNG.Earth binding workflow" \
+                 -D prep/base.headers -o prep/base.json -w '%{http_code}' "$CDN/$KEY")
+          if [ "$code" = "404" ]; then rm -f prep/base.json; echo "no binding file published yet";
+          elif [ "$code" != "200" ]; then echo "::error::$CDN/$KEY: HTTP $code"; exit 1; fi
+          B=(); [ -f prep/base.json ] && B=(--published prep/base.json)
+          st=0
+          python3 -I tools/mt_bindings_ci.py plan --list "$LIST" --list-md5 "$LIST_MD5" "${B[@]}" --names "$NAMES" \
+            --mirrors "$MIRROR" --jobs "$JOBS" --max-gb "$MAX_GB" 2> prep/plan.log > prep/plan.json || st=$?
+          cat prep/plan.log | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$st" = 0 ] || exit "$st"
+          python3 -I -c 'import json; d = json.load(open("prep/plan.json")); print("entries=" + json.dumps(d["entries"], separators=(",", ":"))); print("hosts=" + d["hosts"])' >> "$GITHUB_OUTPUT"
+          echo "art=mt-prep-a$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
+        with:
+          name: mt-prep-a${{ github.run_attempt }}
+          path: prep/
+          retention-days: 14
+          if-no-files-found: error
+
+  build:
+    # BeamNG.Earth's server/ at CODE_SHA (with its committed native module: the client's list checks) and this repo's
+    # builder; no secret
+    needs: prep
+    if: ${{ needs.prep.outputs.entries != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 4                 # (with STREAMS: at most 12 archives read from the mirror at once)
+      matrix:
+        entry: ${{ fromJson(needs.prep.outputs.entries) }}
+    env:
+      STREAMS: "3"
+      ID: ${{ matrix.entry.id }}
+      NAMES: ${{ matrix.entry.names }}
+      HOSTS: ${{ needs.prep.outputs.hosts }}
+    steps:
+      - name: Inputs
+        run: |
+          [[ "$ID" =~ ^[0-9]{2}$ && "$NAMES" =~ ^6-[0-9]{1,2}-[0-9]{1,2}\.pmtiles(\ 6-[0-9]{1,2}-[0-9]{1,2}\.pmtiles)*$ \
+             && "$HOSTS" =~ ^[a-z.]+$ ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: ${{ env.CODE_REPO }}
+          ref: ${{ env.CODE_SHA }}
+          path: code
+          persist-credentials: false
+          sparse-checkout: |
+            /server/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065   # v5
+        with:
+          python-version: "3.12"
+      # (server/fast.py, which mtarchive imports, needs numpy)
+      - run: pip install -q "numpy==2.3.4"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
+        with:
+          name: ${{ needs.prep.outputs.art }}
+          path: prep
+      # (a rerun: this shard's earlier attempts; only an optimisation, as every carried part is validated again here
+      # and in merge, so a failed download only means hashing again)
+      - if: ${{ github.run_attempt != '1' }}
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
+        with:
+          pattern: mtb-${{ matrix.entry.id }}-a*
+          path: prev
+      - name: Hash the job's archives (STREAMS at once, each one stream)
+        timeout-minutes: 345
+        run: |
+          set -uo pipefail
+          echo "$LIST_MD5  $LIST" | md5sum -c --quiet || exit 1
+          mkdir -p parts
+          todo=$(python3 -I tools/mt_bindings_ci.py carry --list "$LIST" --list-md5 "$LIST_MD5" --plan prep/plan.json \
+                 --shard "$ID" prev parts) || exit 1
+          export BNGE_SERVER_DIR="$PWD/code/server"
+          ( while sleep 300; do
+              echo "[mon] rx $(awk 'NR > 2 && $1 !~ /^lo:/ {s += $2} END {print int(s / 1e6)}' /proc/net/dev) MB, load $(cut -d' ' -f1-3 /proc/loadavg)"
+            done ) &
+          MON=$!
+          trap 'kill $MON 2>/dev/null || true' EXIT
+          st=0
+          # (each builder's own exit status is the job's: xargs exits 123 when any of them failed)
+          if [ -n "$todo" ]; then
+            printf '%s\n' $todo | xargs -P "$STREAMS" -I{} sh -c '
+              t0=$(date +%s)
+              python -I tools/build_mt_bindings.py --list "$LIST" --names "$1" --mirrors $HOSTS --out "parts/$1.json" \
+                --jobs 1 > "parts/$1.log" 2>&1
+              s=$?
+              echo "[done] $1: exit $s, $(( $(date +%s) - t0 )) s"
+              exit $s' _ {} || st=$?
+          fi
+          rm -f parts/*.tmp
+          python3 -I tools/mt_bindings_ci.py logtail parts/*.log
+          python3 -I tools/mt_bindings_ci.py shard-check --list "$LIST" --list-md5 "$LIST_MD5" --plan prep/plan.json \
+            --shard "$ID" parts | tee -a "$GITHUB_STEP_SUMMARY"
+          ck=${PIPESTATUS[0]}
+          [ "$st" = 0 ] || echo "::error::job $ID: a builder exited $st"
+          [ "$st" = 0 ] && [ "$ck" = 0 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
+        with:
+          name: mtb-${{ matrix.entry.id }}-a${{ github.run_attempt }}
+          path: parts/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  merge:
+    # every planned archive bound, each new ETag asked of its mirror by HEAD, laid over the base with every base entry
+    # unchanged, the client's cap and parser; the candidate is an artifact, uploaded by hand. No secret.
+    needs: [prep, build]
+    if: ${{ !cancelled() && needs.prep.result == 'success' && needs.prep.outputs.entries != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: ${{ env.CODE_REPO }}
+          ref: ${{ env.CODE_SHA }}
+          path: code
+          persist-credentials: false
+          sparse-checkout: |
+            /server/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065   # v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q "numpy==2.3.4"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
+        with:
+          name: ${{ needs.prep.outputs.art }}
+          path: prep
+      # (each build job's artifact in its own directory, in/mtb-NN-aK/: nothing overwritten; merge takes each
+      # shard's latest attempt and checks it against the plan)
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
+        with:
+          pattern: mtb-*
+          path: in
+      - name: Merge, gate and check
+        run: |
+          set -euo pipefail
+          echo "$LIST_MD5  $LIST" | md5sum -c --quiet
+          B=(); [ -f prep/base.json ] && B=(--base prep/base.json)
+          python3 -I tools/mt_bindings_ci.py merge in --list "$LIST" --list-md5 "$LIST_MD5" --plan prep/plan.json \
+            "${B[@]}" --heads --out out/archives.json | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -I tools/mt_bindings_ci.py check out/archives.json --list "$LIST" --list-md5 "$LIST_MD5" "${B[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          python -I tools/mt_bindings_ci.py roundtrip --server code/server out/archives.json \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -I tools/mt_bindings_ci.py handsteps --base prep/base.json --candidate out/archives.json \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
+        with:
+          name: mt-candidate-a${{ github.run_attempt }}
+          path: out/archives.json
+          retention-days: 14
+          if-no-files-found: error

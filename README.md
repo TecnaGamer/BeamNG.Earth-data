@@ -111,6 +111,15 @@ sources, see that page) repacked as it is into packs of 8 x 8 tiles (`server/til
 and `release.json`. Mapterhorn allows storing and redistributing its tiles with attribution; BeamNG.Earth reads them
 for zooms 0-12 when `cdn.json` turns `"dem"` -> `"bngmt"` on, and asks tiles.mapterhorn.com only for deeper zooms.
 
+`dem/mapterhorn/archives.json` (workflow "mt-bindings", manual, artifact only) ties each mirror's copy of Mapterhorn's
+regional archives (zooms 13+, one per zoom-6 tile) to the release Mapterhorn's `download_urls.json` lists:
+`tools/build_mt_bindings.py` (a copy of BeamNG.Earth's builder, run on its `server/` at one pinned commit) reads each
+copy whole through MD5 and records its ETag when the MD5 is the listed one; the client reads an archive from a mirror
+only `If-Match` that ETag, and asks the tile endpoint for regions without an entry. The list is the pinned copy
+`mt/download_urls-0.0.13.json`. `tools/mt_bindings_ci.py` plans the jobs and checks every part and the merged file
+(every live entry kept unchanged, the client's cap and parser); the workflow holds no secret and uploads nothing: its
+candidate artifact is checked again and uploaded by hand with a conditional PUT (the run's job summary).
+
 ## aerial/: 1 m aerial photo packs (tile host only, workflow "aerial"; not built yet)
 
 AVIF 4:4:4 tiles (q60) of zooms 17..14 in packs of 8 x 8 (`server/tilepack.py`) under `aerial/v1/g<gen>/{z}/{px}/{py}.bngp`,
