@@ -512,6 +512,7 @@ class PublishGateTest(Base):
         self.cand = self.write('cand.json', {'format': 1, 'list_version': '0.0.13', 'archives': {
             '6-0-20.pmtiles': good_entry('6-0-20.pmtiles'), '6-10-25.pmtiles': good_entry('6-10-25.pmtiles')}})
         self.heads = []
+        self.expect = None
 
     def gate(self, lists=None, live=None, head=None):
         pinned = Path(self.list).read_bytes()
@@ -524,13 +525,29 @@ class PublishGateTest(Base):
             self.heads.append(c)
             return head(*c) if head else None
         with mock.patch.object(ci, '_fetch', fetch), mock.patch.object(ci, '_head_ok', h):
-            return self.run_ci('publishgate', self.cand, *self.L(), '--base-md5', self.bm)
+            return self.run_ci('publishgate', self.cand, *self.L(), '--base-md5', self.bm, '--expect-md5',
+                               self.expect or hashlib.md5(Path(self.cand).read_bytes()).hexdigest())
 
     def test_pass(self):
         st, so, se = self.gate()
         self.assertEqual(st, 0, se)
         self.assertIn('GATE PASS', so)
         self.assertEqual([c[0] for c in self.heads], ['6-10-25.pmtiles'])    # (new entries only)
+        import base64
+        self.assertIn(base64.b64encode(hashlib.md5(Path(self.cand).read_bytes()).digest()).decode(), so)
+
+    def test_snapshot_not_the_path(self):
+        self.expect = '0' * 32                                              # (not the artifact's bytes)
+        self.assertNotEqual(self.gate()[0], 0)
+        self.expect = hashlib.md5(Path(self.cand).read_bytes()).hexdigest()
+        good = Path(self.cand).read_bytes()
+
+        def swap(*c):                   # (the file replaced while the gate runs: the snapshot is what passes)
+            Path(self.cand).write_text('{"format": 1, "archives": {}}')
+            return None
+        st, so, se = self.gate(head=swap)
+        self.assertEqual(st, 0, se)
+        self.assertIn(hashlib.md5(good).hexdigest(), so)
 
     def test_fail_closed(self):
         cases = {
@@ -558,7 +575,9 @@ class HandStepsTest(Base):
         st, so, _ = self.run_ci('handsteps', '--base', base, '--candidate', cand, '--run-id', '123', '--attempt', '2')
         self.assertEqual(st, 0)
         self.assertIn(f"--if-match '\"{bm}\"'", so)
-        self.assertIn(f'publishgate "$CAND" --base-md5 {bm}', so)
+        self.assertIn('publishgate "$CAND" --expect-md5 ', so)
+        self.assertIn('--content-md5 ', so)
+        self.assertIn('run-123-a2', so)
         self.assertIn('mt-candidate-a2', so)
         self.assertIn('Nothing was published', so)
         self.assertNotIn('SECRET_ACCESS_KEY=', so.replace('AWS_SECRET_ACCESS_KEY=$R2_SECRET_ACCESS_KEY', ''))

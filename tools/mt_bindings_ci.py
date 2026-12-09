@@ -39,12 +39,14 @@ archive from a mirror only If-Match the ETag recorded there. The file list is th
         the last lines of build logs, escaped (remote text never reaches the Actions log raw).
 """
 import argparse
+import base64
 import hashlib
 import json
 import os
 import re
 import shutil
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -581,6 +583,26 @@ def publishgate(a):
     the pinned bytes; the live file is still the base the run merged over; the candidate passes check against it
     (every live entry unchanged, list md5/size, 1 MiB, not empty); every new (mirror, ETag) answers HEAD If-Match
     with its size; with --server, the client's parser round trip. Any doubt: status 1."""
+    # (one byte snapshot of the candidate, checked against the artifact's MD5, is what every check below reads, in a
+    # private directory: a file changed under the gate is never the one it passes)
+    with open(a.candidate, "rb") as f:
+        snap = f.read(MAX_FILE + 1)
+    if hashlib.md5(snap).hexdigest() != a.expect_md5:
+        raise Bad(f"{a.candidate}: MD5 {hashlib.md5(snap).hexdigest()}, not the artifact's {a.expect_md5}")
+    tmpd = tempfile.mkdtemp(prefix="mt-gate-")
+    try:
+        cand_path = os.path.join(tmpd, "candidate.json")
+        with open(cand_path, "wb") as f:
+            f.write(snap)
+        _gate(a, cand_path, os.path.join(tmpd, "live.json"))
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
+    b64 = base64.b64encode(hashlib.md5(snap).digest()).decode()
+    print(f"GATE PASS: MD5 {a.expect_md5} (Content-MD5 {b64}): upload exactly these bytes, conditionally, with "
+          f"--content-md5 {b64}")
+
+
+def _gate(a, cand_path, live_path):
     with open(a.list, "rb") as f:
         pinned = f.read()
     if hashlib.md5(pinned).hexdigest() != a.list_md5:
@@ -599,13 +621,12 @@ def publishgate(a):
         if st != 200 or hashlib.md5(live).hexdigest() != a.base_md5:
             raise Bad(f"{LIVE_URL}: HTTP {st}, MD5 {hashlib.md5(live).hexdigest()}: not the run's base {a.base_md5} "
                       "(the live file changed: merge again over it)")
-        live_path = a.candidate + ".live.json"
         with open(live_path, "wb") as f:
             f.write(live)
         print(f"ok: the live file is still the base (MD5 {a.base_md5})")
-    check(argparse.Namespace(list=a.list, list_md5=a.list_md5, file=a.candidate, base=live_path))
+    check(argparse.Namespace(list=a.list, list_md5=a.list_md5, file=cand_path, base=live_path))
     version, arcs = read_list(a.list, a.list_md5)
-    cand = load_json(a.candidate, MAX_FILE)["archives"]
+    cand = load_json(cand_path, MAX_FILE)["archives"]
     old = read_binding(live_path, version, arcs, "live") if live_path else {}
     checks = [(n, h, t, e["size"]) for n, e in sorted(cand.items()) if old.get(n) != e
               for h, t in sorted(e["mirrors"].items())]
@@ -617,8 +638,7 @@ def publishgate(a):
         raise Bad(f"{len(bad)} of {len(checks)} new mirror ETags failed HEAD")
     print(f"ok: HEAD of all {len(checks)} new mirror ETags")
     if a.server:
-        roundtrip(argparse.Namespace(server=a.server, file=a.candidate))
-    print(f"GATE PASS: {a.candidate} MD5 {md5_of(a.candidate)}: upload exactly this file, conditionally")
+        roundtrip(argparse.Namespace(server=a.server, file=cand_path))
 
 
 def handsteps(a):
@@ -626,33 +646,36 @@ def handsteps(a):
     cand = md5_of(a.candidate)
     cond = f"--if-match '\"{base}\"'" if base else "--if-none-match '*'"
     art = f"mt-candidate-a{a.attempt}"
+    b64 = base64.b64encode(bytes.fromhex(cand)).decode()
+    tag = f"{a.run_id}-a{a.attempt}"
     print(f"""
 ## Nothing was published. Next step by hand
 
 Candidate: artifact `{art}` of run {a.run_id}, `archives.json` MD5 `{cand}`.
 Base it was merged over (the live file as this run read it): {f'MD5 `{base}`' if base else 'none (a creation)'}.
 
-1. Download: `gh run download {a.run_id} -R TecnaGamer/BeamNG.Earth-data -n {art} -D ~/bnge-tests/tq388/run-{a.run_id}`;
-   `CAND=~/bnge-tests/tq388/run-{a.run_id}/archives.json`; `md5sum "$CAND"` must be `{cand}`.
+1. Download: `gh run download {a.run_id} -R TecnaGamer/BeamNG.Earth-data -n {art} -D ~/bnge-tests/tq388/run-{tag}`;
+   `CAND=~/bnge-tests/tq388/run-{tag}/archives.json` (this attempt's own directory).
 2. Gate, fail closed, on that exact file, just before the upload (publish-gate.md conditions 1-3 and the client's
    parser): from a checkout of this repo's commit,
 
-       python3 tools/mt_bindings_ci.py publishgate "$CAND" --base-md5 {base or 'none'} --server ~/bnge-tests/tq384s0/server
+       python3 tools/mt_bindings_ci.py publishgate "$CAND" --expect-md5 {cand} --base-md5 {base or 'none'} --server ~/bnge-tests/tq384s0/server
 
-   Go on only on `GATE PASS` (exit 0). It checks both public lists against the pinned bytes, the live file against the
+   Go on only on `GATE PASS` (exit 0). It reads one snapshot of the file, requires MD5 `{cand}`, and checks both public lists against the pinned bytes, the live file against the
    base, the candidate against the live file (every entry unchanged, md5/size, 1 MiB, not empty), HEAD of every new
    mirror ETag, and mtarchive.bindings_of.
 3. Upload THAT file by the coordinator's route (upload-package.md: the mini PC, its aws CLI, credentials from its env
    file) with a CONDITIONAL PUT against the base, never `aws s3 cp`:
 
-       scp "$CAND" <mini PC>:/tmp/mt-archives-{a.run_id}.json      (there: md5sum must be {cand})
+       scp "$CAND" <mini PC>:/tmp/mt-archives-{tag}.json
        aws s3api head-object --bucket bnge-tiles --key dem/mapterhorn/archives.json --endpoint-url "$R2"
          (its ETag must be "{base or '(no object: 404)'}"; else stop: the live file changed after this run read it)
        aws s3api put-object --bucket bnge-tiles --key dem/mapterhorn/archives.json \\
-         --body /tmp/mt-archives-{a.run_id}.json --content-type application/json \\
+         --body /tmp/mt-archives-{tag}.json --content-md5 {b64} --content-type application/json \\
          --cache-control "public, max-age=86400" {cond} --endpoint-url "$R2"
 
-   (R2 = https://<account>.r2.cloudflarestorage.com, built from the env file there. First check that this aws CLI
+   (--content-md5: R2 refuses any body that is not the gated bytes, MD5 `{cand}`.
+   R2 = https://<account>.r2.cloudflarestorage.com, built from the env file there. First check that this aws CLI
    knows the flag: `aws s3api put-object help | grep -e --if-match`.) A 412 PreconditionFailed: do not force it; merge
    again over the new live file.
 4. After: GET the live file (curl -s, not -I) and compare its MD5 with `{cand}`. No purge (.json is not edge-cached).
@@ -713,6 +736,7 @@ def main():
     h.add_argument("--attempt", required=True)
     g = with_list(sub.add_parser("publishgate"))
     g.add_argument("candidate")
+    g.add_argument("--expect-md5", required=True, help="the candidate artifact's MD5 (the run's job summary)")
     g.add_argument("--base-md5", required=True, help='the run\'s base MD5, or "none" (a creation)')
     g.add_argument("--server")
     t = sub.add_parser("logtail")

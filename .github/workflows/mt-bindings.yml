@@ -12,7 +12,8 @@
 #   mirror:  ONE mirror a run (source.coop, or mapterhorn = download.mapterhorn.com, Mapterhorn's own server)
 #   jobs:    build jobs (4 at once, 3 archives hashed at once each, 4 ranges in flight each: at most 12 archive
 #            streams, 48 connections to the mirror)
-#   max_gb:  GB a run reads at most (the names' order kept; 0: no limit; a cap below the first archive fails)
+#   max_gb:  GB of archives a run plans at most, by their listed sizes (the names' order kept; 0: no limit; a cap
+#            below the first archive fails; retried ranges are not counted)
 # Pinned: the file list is mt/download_urls-0.0.13.json (MD5 LIST_MD5, checked before every use; nothing reads
 # Mapterhorn's live list); server/ at CODE_SHA. Reruns ("Re-run failed jobs") keep finished shards and carry a failed
 # shard's validated parts into its next attempt; every artifact name carries the attempt.
@@ -33,7 +34,7 @@ on:
         description: "build jobs (4 run at once, 3 archives each at once)"
         default: "12"
       max_gb:
-        description: "GB a run reads at most (0: no limit; strict: never exceeded)"
+        description: "GB of archives planned in a run at most, by listed size (0: no limit; retried ranges not counted)"
         default: "0"
 
 permissions:
