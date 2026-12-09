@@ -107,6 +107,12 @@ class PinTest(Base):
             if name.startswith(('mt-', 'mtb-')):
                 self.assertIn('${{ github.run_attempt }}', name, name)
 
+    def test_workflow_merge_only_after_every_build(self):
+        self.assertIn("needs.build.result == 'success'", WORKFLOW)
+        self.assertIn('"pillow==', WORKFLOW)
+        self.assertIn('--ahead 4', WORKFLOW)
+        self.assertIn('--heads prev parts', WORKFLOW)
+
     def test_workflow_defaults_for_the_full_run(self):
         m = re.search(r'jobs:\n\s+description: [^\n]*\n\s+default: "(\d+)"', WORKFLOW)
         self.assertEqual(m.group(1), '12')
@@ -385,6 +391,19 @@ class ShardTest(MergeTest):
         self.assertTrue((parts / '6-18-24.pmtiles.json').exists())
         self.assertFalse((parts / '6-10-25.pmtiles.json').exists())
 
+    def test_carry_newest_attempt_and_head_recheck(self):
+        self.write('prev/mtb-00-a2/6-18-24.pmtiles.json', part('6-18-24.pmtiles', **{SC: '"new"'}))
+        self.write('prev/mtb-00-a10/6-18-24.pmtiles.json', part('6-18-24.pmtiles', **{SC: '"newest"'}))
+        argv = ['carry', *self.L(), '--plan', self.plan, '--shard', '00', '--heads', str(self.d / 'prev')]
+        with mock.patch.object(ci, '_head_ok', lambda *c: None):
+            st, so, _ = self.run_ci(*argv, str(self.d / 'p1'))
+        self.assertEqual((st, so.split()), (0, []))
+        self.assertIn('newest', (self.d / 'p1' / '6-18-24.pmtiles.json').read_text())
+        with mock.patch.object(ci, '_head_ok', lambda *c: 'HEAD gives another ETag'):
+            st, so, _ = self.run_ci(*argv, str(self.d / 'p2'))
+        self.assertEqual((st, so.split()), (0, ['6-18-24.pmtiles']))         # (stale: hashed again)
+        self.assertFalse((self.d / 'p2' / '6-18-24.pmtiles.json').exists())
+
     def test_carry_drops_bad_parts(self):
         self.write('prev/mtb-00-a1/6-18-24.pmtiles.json', part('6-18-24.pmtiles'))     # (bound nothing)
         st, so, se = self.run_ci('carry', *self.L(), '--plan', self.plan, '--shard', '00', str(self.d / 'prev'),
@@ -473,13 +492,62 @@ class PlanTest(Base):
         st, _, _ = self.run_ci('plan', *self.L(), '--names', '6-10-25', '--mirrors', 'source.coop mapterhorn')
         self.assertNotEqual(st, 0)
 
-    def test_first_taken_past_the_cap(self):
-        p = self.plan('--names', '6-12-24 6-0-20', '--max-gb', '10')
-        self.assertEqual([e['names'] for e in p['entries']], ['6-12-24.pmtiles'])
+    def test_cap_strict_even_for_the_first(self):
+        st, _, _ = self.run_ci('plan', *self.L(), '--names', '6-12-24 6-0-20', '--max-gb', '10')
+        self.assertNotEqual(st, 0)
+        p = self.plan('--names', '6-0-20 6-12-24', '--max-gb', '10')
+        self.assertEqual([e['names'] for e in p['entries']], ['6-0-20.pmtiles'])
 
     def test_unknown_name_refused(self):
         st, _, _ = self.run_ci('plan', *self.L(), '--names', '6-9-9')
         self.assertNotEqual(st, 0)
+
+
+class PublishGateTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.base = self.write('base.json', {'format': 1, 'list_version': '0.0.13', 'archives': {
+            '6-0-20.pmtiles': good_entry('6-0-20.pmtiles')}})
+        self.bm = hashlib.md5(Path(self.base).read_bytes()).hexdigest()
+        self.cand = self.write('cand.json', {'format': 1, 'list_version': '0.0.13', 'archives': {
+            '6-0-20.pmtiles': good_entry('6-0-20.pmtiles'), '6-10-25.pmtiles': good_entry('6-10-25.pmtiles')}})
+        self.heads = []
+
+    def gate(self, lists=None, live=None, head=None):
+        pinned = Path(self.list).read_bytes()
+        live = (200, Path(self.base).read_bytes()) if live is None else live
+
+        def fetch(url, cap):
+            return live if url == ci.LIVE_URL else (lists or (lambda u: (200, pinned)))(url)
+
+        def h(*c):
+            self.heads.append(c)
+            return head(*c) if head else None
+        with mock.patch.object(ci, '_fetch', fetch), mock.patch.object(ci, '_head_ok', h):
+            return self.run_ci('publishgate', self.cand, *self.L(), '--base-md5', self.bm)
+
+    def test_pass(self):
+        st, so, se = self.gate()
+        self.assertEqual(st, 0, se)
+        self.assertIn('GATE PASS', so)
+        self.assertEqual([c[0] for c in self.heads], ['6-10-25.pmtiles'])    # (new entries only)
+
+    def test_fail_closed(self):
+        cases = {
+            'mapterhorn list changed': dict(lists=lambda u: (200, b'{}') if 'mapterhorn.com' in u else
+                                            (200, Path(self.list).read_bytes())),
+            'cdn list unreachable': dict(lists=lambda u: (0, b'')),
+            'live changed': dict(live=(200, b'{"format": 1, "archives": {}}')),
+            'live gone': dict(live=(404, b'')),
+            'head failed': dict(head=lambda *c: 'HEAD failed'),
+        }
+        for what, kw in cases.items():
+            st, so, _ = self.gate(**kw)
+            self.assertNotEqual(st, 0, what)
+            self.assertNotIn('GATE PASS', so, what)
+        Path(self.cand).write_text(json.dumps({'format': 1, 'list_version': '0.0.13', 'archives': {
+            '6-10-25.pmtiles': good_entry('6-10-25.pmtiles')}}))
+        self.assertNotEqual(self.gate()[0], 0)                               # (a live entry removed)
 
 
 class HandStepsTest(Base):
@@ -490,6 +558,7 @@ class HandStepsTest(Base):
         st, so, _ = self.run_ci('handsteps', '--base', base, '--candidate', cand, '--run-id', '123', '--attempt', '2')
         self.assertEqual(st, 0)
         self.assertIn(f"--if-match '\"{bm}\"'", so)
+        self.assertIn(f'publishgate "$CAND" --base-md5 {bm}', so)
         self.assertIn('mt-candidate-a2', so)
         self.assertIn('Nothing was published', so)
         self.assertNotIn('SECRET_ACCESS_KEY=', so.replace('AWS_SECRET_ACCESS_KEY=$R2_SECRET_ACCESS_KEY', ''))
@@ -604,6 +673,15 @@ class RangedGetTest(unittest.TestCase):
         e, _ = self.get(r)
         self.assertIsInstance(e, ValueError)
         self.assertEqual(r.taken, 0)
+
+    def test_conflicting_framing_refused(self):
+        h = self.ok_headers()
+        h['Transfer-Encoding'] = 'chunked'
+        r = FakeResp(206, h, 10 ** 6)
+        e, conn = self.get(r)
+        self.assertIsInstance(e, ValueError)
+        self.assertEqual(r.taken, 0)
+        self.assertTrue(conn.closed)
 
     def test_412_is_changed(self):
         e, conn = self.get(FakeResp(412, {}, 10 ** 9))

@@ -10,8 +10,9 @@
 # Manual only: Actions -> mt-bindings -> Run workflow.
 #   names:   zoom-6 regions, explicit ("6-18-24 6-10-25"); one already in the live file is skipped
 #   mirror:  ONE mirror a run (source.coop, or mapterhorn = download.mapterhorn.com, Mapterhorn's own server)
-#   jobs:    build jobs (4 at once, 3 archives hashed at once each: at most 12 streams from the mirror)
-#   max_gb:  bytes a run reads at most (the names' order kept; 0: no limit)
+#   jobs:    build jobs (4 at once, 3 archives hashed at once each, 4 ranges in flight each: at most 12 archive
+#            streams, 48 connections to the mirror)
+#   max_gb:  GB a run reads at most (the names' order kept; 0: no limit; a cap below the first archive fails)
 # Pinned: the file list is mt/download_urls-0.0.13.json (MD5 LIST_MD5, checked before every use; nothing reads
 # Mapterhorn's live list); server/ at CODE_SHA. Reruns ("Re-run failed jobs") keep finished shards and carry a failed
 # shard's validated parts into its next attempt; every artifact name carries the attempt.
@@ -32,7 +33,7 @@ on:
         description: "build jobs (4 run at once, 3 archives each at once)"
         default: "12"
       max_gb:
-        description: "GB a run reads at most (0: no limit)"
+        description: "GB a run reads at most (0: no limit; strict: never exceeded)"
         default: "0"
 
 permissions:
@@ -135,8 +136,8 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065   # v5
         with:
           python-version: "3.12"
-      # (server/fast.py, which mtarchive imports, needs numpy)
-      - run: pip install -q "numpy==2.3.4"
+      # (server/fast.py needs numpy, server/dem.py Pillow: the only third-party modules the builder loads)
+      - run: pip install -q "numpy==2.3.4" "pillow==11.3.0"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
         with:
           name: ${{ needs.prep.outputs.art }}
@@ -156,7 +157,7 @@ jobs:
           echo "$LIST_MD5  $LIST" | md5sum -c --quiet || exit 1
           mkdir -p parts
           todo=$(python3 -I tools/mt_bindings_ci.py carry --list "$LIST" --list-md5 "$LIST_MD5" --plan prep/plan.json \
-                 --shard "$ID" prev parts) || exit 1
+                 --shard "$ID" --heads prev parts) || exit 1
           export BNGE_SERVER_DIR="$PWD/code/server"
           ( while sleep 300; do
               echo "[mon] rx $(awk 'NR > 2 && $1 !~ /^lo:/ {s += $2} END {print int(s / 1e6)}' /proc/net/dev) MB, load $(cut -d' ' -f1-3 /proc/loadavg)"
@@ -169,7 +170,7 @@ jobs:
             printf '%s\n' $todo | xargs -P "$STREAMS" -I{} sh -c '
               t0=$(date +%s)
               python -I tools/build_mt_bindings.py --list "$LIST" --names "$1" --mirrors $HOSTS --out "parts/$1.json" \
-                --jobs 1 > "parts/$1.log" 2>&1
+                --jobs 1 --ahead 4 > "parts/$1.log" 2>&1
               s=$?
               echo "[done] $1: exit $s, $(( $(date +%s) - t0 )) s"
               exit $s' _ {} || st=$?
@@ -193,7 +194,8 @@ jobs:
     # every planned archive bound, each new ETag asked of its mirror by HEAD, laid over the base with every base entry
     # unchanged, the client's cap and parser; the candidate is an artifact, uploaded by hand. No secret.
     needs: [prep, build]
-    if: ${{ !cancelled() && needs.prep.result == 'success' && needs.prep.outputs.entries != '[]' }}
+    # (only after EVERY build job succeeded: a red shard never feeds a candidate; "Re-run failed jobs" reruns this too)
+    if: ${{ !cancelled() && needs.prep.result == 'success' && needs.build.result == 'success' && needs.prep.outputs.entries != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -212,7 +214,7 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065   # v5
         with:
           python-version: "3.12"
-      - run: pip install -q "numpy==2.3.4"
+      - run: pip install -q "numpy==2.3.4" "pillow==11.3.0"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
         with:
           name: ${{ needs.prep.outputs.art }}

@@ -30,6 +30,9 @@ archive from a mirror only If-Match the ETag recorded there. The file list is th
         archive), the client's 1 MiB cap; --base: every base entry still there, unchanged.
     roundtrip --server DIR archives.json
         the client's own parser (DIR/mtarchive.py bindings_of and BINDINGS_MAX_BYTES) reads the file whole as written.
+    publishgate CANDIDATE --base-md5 MD5|none [--server DIR]
+        by hand, just before the upload, fail closed (publish-gate.md): both public lists the pinned bytes, the live file
+        the run's base, check against it, HEAD of every new ETag, the client's parser.
     handsteps --base base.json --candidate archives.json --run-id N --attempt K
         the job summary's hand publication steps (a conditional PUT against the base's ETag).
     logtail FILE...
@@ -276,11 +279,13 @@ def plan(a):
     take, total = [], 0
     for n in todo:
         s = arcs[n]["size"]
-        if take and total + s > cap:
+        if total + s > cap:
             break
         take.append(n)
         total += s
     later = todo[len(take):]
+    if todo and not take:
+        raise Bad(f"max_gb {a.max_gb:g}: the first archive, {todo[0]}, is {arcs[todo[0]]['size'] / 1e9:.1f} GB")
     jobs = max(1, min(a.jobs, 64, len(take) or 1))
     bins = [[0, []] for _ in range(jobs)]
     for n in sorted(take, key=lambda n: (-arcs[n]["size"], n)):     # (largest first, each to the lightest job)
@@ -370,17 +375,24 @@ def carry(a):
     if names is None:
         raise Bad(f"shard {esc(a.shard, 10)} not in the plan")
     os.makedirs(a.parts, exist_ok=True)
-    kept = set()
+    kept, tried = set(), set()
     if os.path.isdir(a.prev):
-        for d in sorted(os.listdir(a.prev)):
-            m = SHARD_RE.fullmatch(d)
-            if not m or m.group(1) != a.shard:
-                continue
+        dirs = [(int(m.group(2)), d) for d in os.listdir(a.prev)
+                for m in [SHARD_RE.fullmatch(d)] if m and m.group(1) == a.shard]
+        for _att, d in sorted(dirs, reverse=True):          # (the newest attempt's part first)
             found, _bad = scan_dir(os.path.join(a.prev, d), set(names), version, arcs, hosts)
             for name in sorted(found):
-                if name not in kept:
-                    shutil.copyfile(os.path.join(a.prev, d, name + ".json"), os.path.join(a.parts, name + ".json"))
-                    kept.add(name)
+                if name in kept or name in tried:
+                    continue
+                tried.add(name)
+                if a.heads:             # (its mirror still serves that ETag: else hashed again)
+                    r = [x for x in (_head_ok(name, h, t, found[name]["size"])
+                                     for h, t in sorted(found[name]["mirrors"].items())) if x]
+                    if r:
+                        print(f"not carried, hashed again: {r[0]}", file=sys.stderr)
+                        continue
+                shutil.copyfile(os.path.join(a.prev, d, name + ".json"), os.path.join(a.parts, name + ".json"))
+                kept.add(name)
     for n in sorted(kept):
         print(f"carried from an earlier attempt: {n}", file=sys.stderr)
     for n in names:
@@ -547,6 +559,68 @@ def roundtrip(a):
           f"{len(data)} of {mtarchive.BINDINGS_MAX_BYTES} bytes")
 
 
+PUBLIC_LISTS = ("https://tiles.tgforever.net/dem/mapterhorn/0.0.13/download_urls.json",
+                "https://download.mapterhorn.com/download_urls.json")
+LIVE_URL = "https://tiles.tgforever.net/dem/mapterhorn/archives.json"
+
+
+def _fetch(url, cap):
+    """(HTTP status, body read to at most cap + 1 bytes) of a GET; status 0 for a transport failure."""
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Cache-Control": "no-cache"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, r.read(cap + 1)
+    except urllib.error.HTTPError as e:
+        return e.code, b""
+    except (urllib.error.URLError, OSError, ValueError):
+        return 0, b""
+
+
+def publishgate(a):
+    """publish-gate.md, fail closed, on the exact candidate file that is then uploaded: both public lists are still
+    the pinned bytes; the live file is still the base the run merged over; the candidate passes check against it
+    (every live entry unchanged, list md5/size, 1 MiB, not empty); every new (mirror, ETag) answers HEAD If-Match
+    with its size; with --server, the client's parser round trip. Any doubt: status 1."""
+    with open(a.list, "rb") as f:
+        pinned = f.read()
+    if hashlib.md5(pinned).hexdigest() != a.list_md5:
+        raise Bad(f"{a.list}: not the pinned list")
+    for url in PUBLIC_LISTS:
+        st, body = _fetch(url, 4 << 20)
+        if st != 200 or body != pinned:
+            raise Bad(f"{url}: HTTP {st}, {'the pinned bytes' if body == pinned else 'NOT the pinned list'}")
+        print(f"ok: {url} is the pinned list (MD5 {a.list_md5})")
+    st, live = _fetch(LIVE_URL, MAX_FILE)
+    if a.base_md5 == "none":
+        if st != 404:
+            raise Bad(f"{LIVE_URL}: HTTP {st}; the run merged over no file")
+        live_path = None
+    else:
+        if st != 200 or hashlib.md5(live).hexdigest() != a.base_md5:
+            raise Bad(f"{LIVE_URL}: HTTP {st}, MD5 {hashlib.md5(live).hexdigest()}: not the run's base {a.base_md5} "
+                      "(the live file changed: merge again over it)")
+        live_path = a.candidate + ".live.json"
+        with open(live_path, "wb") as f:
+            f.write(live)
+        print(f"ok: the live file is still the base (MD5 {a.base_md5})")
+    check(argparse.Namespace(list=a.list, list_md5=a.list_md5, file=a.candidate, base=live_path))
+    version, arcs = read_list(a.list, a.list_md5)
+    cand = load_json(a.candidate, MAX_FILE)["archives"]
+    old = read_binding(live_path, version, arcs, "live") if live_path else {}
+    checks = [(n, h, t, e["size"]) for n, e in sorted(cand.items()) if old.get(n) != e
+              for h, t in sorted(e["mirrors"].items())]
+    with ThreadPoolExecutor(8) as ex:
+        bad = [r for r in ex.map(lambda c: _head_ok(*c), checks) if r]
+    for r in bad[:50]:
+        print(f"HEAD: {r}", file=sys.stderr)
+    if bad:
+        raise Bad(f"{len(bad)} of {len(checks)} new mirror ETags failed HEAD")
+    print(f"ok: HEAD of all {len(checks)} new mirror ETags")
+    if a.server:
+        roundtrip(argparse.Namespace(server=a.server, file=a.candidate))
+    print(f"GATE PASS: {a.candidate} MD5 {md5_of(a.candidate)}: upload exactly this file, conditionally")
+
+
 def handsteps(a):
     base = md5_of(a.base) if os.path.isfile(a.base) else None
     cand = md5_of(a.candidate)
@@ -558,21 +632,25 @@ def handsteps(a):
 Candidate: artifact `{art}` of run {a.run_id}, `archives.json` MD5 `{cand}`.
 Base it was merged over (the live file as this run read it): {f'MD5 `{base}`' if base else 'none (a creation)'}.
 
-1. Download: `gh run download {a.run_id} -R TecnaGamer/BeamNG.Earth-data -n {art} -D ~/bnge-tests/tq388/run-{a.run_id}`
-   and check the MD5 above.
-2. Gate, just before the upload (publish-gate.md): `python3 -B ~/bnge-tests/tq388/verify.py` pointed at the candidate:
-   both public lists (tiles.tgforever.net/dem/mapterhorn/0.0.13/download_urls.json and Mapterhorn's live one) still
-   MD5 `7ff7e651cedb321df843074a37d3eafa`; the live archives.json still MD5 `{base or '(none)'}`; every live entry kept
-   unchanged; md5/size = list; `mtarchive.bindings_of` round trip under 1 MiB; HEAD of every new entry.
-   Or, with this repo: `python3 tools/mt_bindings_ci.py check CANDIDATE --base LIVE` and `roundtrip --server SERVER`.
-3. Upload by the coordinator's route (upload-package.md: the mini PC, its aws CLI, credentials from its env file),
-   with a CONDITIONAL PUT against the base, never `aws s3 cp`:
+1. Download: `gh run download {a.run_id} -R TecnaGamer/BeamNG.Earth-data -n {art} -D ~/bnge-tests/tq388/run-{a.run_id}`;
+   `CAND=~/bnge-tests/tq388/run-{a.run_id}/archives.json`; `md5sum "$CAND"` must be `{cand}`.
+2. Gate, fail closed, on that exact file, just before the upload (publish-gate.md conditions 1-3 and the client's
+   parser): from a checkout of this repo's commit,
 
+       python3 tools/mt_bindings_ci.py publishgate "$CAND" --base-md5 {base or 'none'} --server ~/bnge-tests/tq384s0/server
+
+   Go on only on `GATE PASS` (exit 0). It checks both public lists against the pinned bytes, the live file against the
+   base, the candidate against the live file (every entry unchanged, md5/size, 1 MiB, not empty), HEAD of every new
+   mirror ETag, and mtarchive.bindings_of.
+3. Upload THAT file by the coordinator's route (upload-package.md: the mini PC, its aws CLI, credentials from its env
+   file) with a CONDITIONAL PUT against the base, never `aws s3 cp`:
+
+       scp "$CAND" <mini PC>:/tmp/mt-archives-{a.run_id}.json      (there: md5sum must be {cand})
        aws s3api head-object --bucket bnge-tiles --key dem/mapterhorn/archives.json --endpoint-url "$R2"
          (its ETag must be "{base or '(no object: 404)'}"; else stop: the live file changed after this run read it)
-       aws s3api put-object --bucket bnge-tiles --key dem/mapterhorn/archives.json --body /tmp/mt-archives.json \\
-         --content-type application/json --cache-control "public, max-age=86400" \\
-         {cond} --endpoint-url "$R2"
+       aws s3api put-object --bucket bnge-tiles --key dem/mapterhorn/archives.json \\
+         --body /tmp/mt-archives-{a.run_id}.json --content-type application/json \\
+         --cache-control "public, max-age=86400" {cond} --endpoint-url "$R2"
 
    (R2 = https://<account>.r2.cloudflarestorage.com, built from the env file there. First check that this aws CLI
    knows the flag: `aws s3api put-object help | grep -e --if-match`.) A 412 PreconditionFailed: do not force it; merge
@@ -613,6 +691,7 @@ def main():
         c.add_argument("--plan", required=True)
         c.add_argument("--shard", required=True)
         if cmd == "carry":
+            c.add_argument("--heads", action="store_true")
             c.add_argument("prev")
         c.add_argument("parts")
     m = with_list(sub.add_parser("merge"))
@@ -632,12 +711,16 @@ def main():
     h.add_argument("--candidate", required=True)
     h.add_argument("--run-id", required=True)
     h.add_argument("--attempt", required=True)
+    g = with_list(sub.add_parser("publishgate"))
+    g.add_argument("candidate")
+    g.add_argument("--base-md5", required=True, help='the run\'s base MD5, or "none" (a creation)')
+    g.add_argument("--server")
     t = sub.add_parser("logtail")
     t.add_argument("files", nargs="*")
     t.add_argument("--lines", type=int, default=4)
     a = ap.parse_args()
     fn = {"plan": plan, "carry": carry, "shard-check": shard_check, "merge": merge, "check": check,
-          "roundtrip": roundtrip, "handsteps": handsteps, "logtail": logtail}[a.cmd]
+          "roundtrip": roundtrip, "handsteps": handsteps, "logtail": logtail, "publishgate": publishgate}[a.cmd]
     try:
         return fn(a)
     except Bad as e:

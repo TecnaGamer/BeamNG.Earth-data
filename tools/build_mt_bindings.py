@@ -123,6 +123,8 @@ def _get(url, start, end, etag=None, size=None, tries=6):
             if etag and tag != etag:
                 raise Changed(f"{url}: ETag {_esc(tag)} for {start}-{end - 1}, pinned {_esc(etag)}")
             cl = r.getheader("Content-Length")
+            if cl is not None and r.getheader("Transfer-Encoding") is not None:
+                raise ValueError(f"{url}: both Content-Length and Transfer-Encoding (conflicting framing)")
             if cl is not None and cl.strip() != str(n):
                 raise ValueError(f"{url}: Content-Length {_esc(cl)} for a range of {n}")
             body = r.read(n)
