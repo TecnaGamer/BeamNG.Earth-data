@@ -30,7 +30,7 @@ archive from a mirror only If-Match the ETag recorded there. The file list is th
         archive), the client's 1 MiB cap; --base: every base entry still there, unchanged.
     roundtrip --server DIR archives.json
         the client's own parser (DIR/mtarchive.py bindings_of and BINDINGS_MAX_BYTES) reads the file whole as written.
-    publishgate CANDIDATE --base-md5 MD5|none [--server DIR]
+    publishgate CANDIDATE --expect-md5 MD5 --base-md5 MD5|none [--server DIR]
         by hand, just before the upload, fail closed (publish-gate.md): both public lists the pinned bytes, the live file
         the run's base, check against it, HEAD of every new ETag, the client's parser.
     handsteps --base base.json --candidate archives.json --run-id N --attempt K
