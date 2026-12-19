@@ -40,7 +40,7 @@ def _layers():
 # blockworker.init's parameters as tools/build_decisions.py's _worker passes them (gate-info): a tree whose init takes
 # others stops the gate (the vkey would not be the builder's) until this script follows it
 INIT_PARAMS = ("cache_dir", "offline", "roads", "grading", "road_widths", "surface", "warm_q", "log_level", "airports",
-               "sea", "nice", "roads_in_ground", "gas_stations")
+               "sea", "nice", "roads_in_ground", "gas_stations", "regional_poles")
 
 
 def _tree(tree):
@@ -143,7 +143,7 @@ def vkey_info(release, cache):
     if params != INIT_PARAMS:
         raise SystemExit(f"blockworker.init takes {params}: follow build_decisions._worker in overture_appcode.py")
     # (as build_decisions._worker: roads, grading, measured widths, surface, airports, sea, gas stations)
-    bw.init(cache, False, True, True, True, True, None, logging.WARNING, True, True, 0, None, True)
+    bw.init(cache, False, True, True, True, True, None, logging.WARNING, bw.AIRPORTS_POINTER, True, 0, None, True)
     import decisions
     v = bw._s.md.versions()
     vv = decisions.vkey(v)
