@@ -122,16 +122,28 @@ def cmd_counts(a):
     return 0
 
 
+def _dem_release_step(cache):
+    """The DEM packs' release the switch file names, as a decision builder's bootstrap step (a) gets it: in a process of
+    its own (tools/build_decisions.py cmd_probe; the builder's config then carries it as dem_release): this process has
+    imported no module that reads BNGE_DEM_CDN at import."""
+    import subprocess
+    code = ("import json, sys; sys.path[:0] = json.loads(sys.argv[2]); import cdn, netfetch; "
+            "print(json.dumps({'dem_release': cdn.dem_release(netfetch.Fetcher(), sys.argv[1]) or 'off'}))")
+    got = subprocess.run([sys.executable, "-I", "-c", code, cache, json.dumps([p for p in sys.path if p])],
+                         capture_output=True, text=True, timeout=300)
+    if got.returncode:
+        raise SystemExit("the DEM release step failed: " + got.stderr.strip()[-300:])
+    return json.loads(got.stdout.strip().splitlines()[-1])["dem_release"]
+
+
 def vkey_info(release, cache):
     """(vkey hex, decisions.FORMAT, the map data's versions) a decision builder of this tree has for release."""
     os.environ["BNGE_OVERTURE_RELEASE"] = release
     os.makedirs(cache, exist_ok=True)
+    if "BNGE_DEM_CDN" not in os.environ:    # (before any server module is imported: mtrelease freezes it at its import)
+        os.environ["BNGE_DEM_CDN"] = _dem_release_step(cache)
     import build_decisions
     build_decisions.player_env()            # (the build switches as every player's server has them)
-    import cdn
-    import netfetch
-    if "BNGE_DEM_CDN" not in os.environ:    # (build_decisions.main: the DEM packs' release from the switch file)
-        os.environ["BNGE_DEM_CDN"] = cdn.dem_release(netfetch.Fetcher(), cache) or "off"
     import overturepick
     got = overturepick.choose_for_process(cache)
     if got != release:

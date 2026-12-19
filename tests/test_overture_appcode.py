@@ -48,6 +48,16 @@ class InitCallTest(unittest.TestCase):
                                  and getattr(n.targets[0], 'id', '') == 'INIT_PARAMS'], []), 'x', 'exec'), ns)
         self.assertEqual(ns['INIT_PARAMS'], tuple(inspect.signature(blockworker.init).parameters))
 
+class DemOrderTest(unittest.TestCase):
+    def test_dem_release_is_set_before_any_server_module_is_imported(self):
+        """mtrelease reads BNGE_DEM_CDN at its import (cdn and build_decisions import it): vkey_info must set it first, or the
+        gate's vkey hashes the endpoint identity instead of the builder's pack identity (Codex P1, 2026-12-19)."""
+        fn = [n for n in ast.walk(ast.parse(SRC)) if isinstance(n, ast.FunctionDef) and n.name == 'vkey_info'][0]
+        first_import = min(n.lineno for n in ast.walk(fn) if isinstance(n, (ast.Import, ast.ImportFrom)))
+        sets = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Constant) and n.value == 'BNGE_DEM_CDN']
+        self.assertTrue(sets)
+        self.assertLess(min(sets), first_import)
+
 
 if __name__ == '__main__':
     unittest.main()
