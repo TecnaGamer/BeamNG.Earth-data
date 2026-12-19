@@ -55,6 +55,7 @@ import urllib.request
 RELEASE_RE = re.compile(r"20[2-9]\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\.\d{1,2}")
 TAG_RE = re.compile(r"v[0-9][0-9A-Za-z.+-]{0,63}")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
+BBOX_SLACK = 1e-3     # degrees past the world's edge a file's bbox may name (2026-12-16.0's bathymetry: 180.0000152, float32)
 VKEY_RE = re.compile(r"[0-9a-f]{32}")
 RUN_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+")
 STAC = "https://stac.overturemaps.org"
@@ -422,7 +423,8 @@ def check_stac(path, release, like=None, upstream=None):
                 raise SystemExit(f"{path}: {key}: file name {name!r}")
             if not (isinstance(bbox, list) and len(bbox) == 4 and all(
                     isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in bbox)
-                    and -180 <= bbox[0] <= bbox[2] <= 180 and -90 <= bbox[1] <= bbox[3] <= 90):
+                    and -180 - BBOX_SLACK <= bbox[0] <= bbox[2] <= 180 + BBOX_SLACK
+                    and -90 - BBOX_SLACK <= bbox[1] <= bbox[3] <= 90 + BBOX_SLACK):
                 raise SystemExit(f"{path}: {key}/{name}: bbox {bbox!r}")
             if not (isinstance(size, int) and not isinstance(size, bool) and 0 < size < 1 << 40):
                 raise SystemExit(f"{path}: {key}/{name}: size {size!r}")

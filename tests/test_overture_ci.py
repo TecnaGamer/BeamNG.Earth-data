@@ -205,6 +205,21 @@ class StacTest(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     ci.check_stac(self.write(tmp, rel, bad), rel)
 
+    def test_bbox_float32_rounding_past_the_world_edge_passes(self):
+        """Overture 2026-12-16.0's base/bathymetry lists a file with bbox xmax 180.00001525878906 (float32 rounding): the
+        run 50488927849 products job refused it. A real error (a bbox well outside the world) still fails."""
+        rel = '2026-12-16.0'
+        name = 'part-00000-972f15b4-c2b5-59d2-b8c1-4d3eda61bff1-c000.zstd.parquet'
+        url = f'https://overturemaps-us-west-2.s3.us-west-2.amazonaws.com/release/{rel}/theme=base/type=bathymetry/{name}'
+        key = 'base/bathymetry'
+        with tempfile.TemporaryDirectory() as tmp:
+            edge = [name, [-180.0, -90.0, 180.00001525878906, 90.0], [url], 10]
+            ci.check_stac(self.write(tmp, rel, {'release': rel, 'collections': {key: {'files': [edge]}}}), rel)
+            for box in ([-180.0, -90.0, 181.0, 90.0], [-180.01, -90.0, 180.0, 90.0], [-180.0, -90.0, 180.0, 90.5]):
+                bad = [name, box, [url], 10]
+                with self.assertRaises(SystemExit):
+                    ci.check_stac(self.write(tmp, rel, {'release': rel, 'collections': {key: {'files': [bad]}}}), rel)
+
 
 class CorpusTest(unittest.TestCase):
     def test_counts_bounds(self):
