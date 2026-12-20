@@ -27,6 +27,16 @@ bnwt_ci.py's checks for the CIP layout: one archive "cells" per build, under cip
         build_cip --assemble's output (cells.index.json, the airports snapshot, ATTRIBUTION.txt, latest.json) checked
         before it is published: every part the index names is in the bucket's listing with its size, ids in order, the
         release, format and build right, the airports files' SHA-256 as the index says.
+    cip_ci.py hkoff --roadz-hk on|off ... --listing L.txt
+        the guard of the one narrow exception (2026-12-20, shard 3293 of build 201352aeb0de6437: Hong Kong's road-height
+        measurement stalls the shard for more than 5 h): "off" is accepted for exactly that build, release, format,
+        shard count, shard, scope, lidar switch and code commit, a named build that has its pin set in the bucket and no
+        record of the shard nor an index, and never in a dry run; anything else is an error. "on" (the default): nothing.
+    cip_ci.py hkmarker STAGE --release R --format F --build B --sha S --run ID
+        the marker of every shard record in STAGE/records, made by this script from the accepted record (never from the
+        artifact): STAGE/records/_build/omitted/<N>/<i>.json, uploaded before the records (a record never lacks it).
+    cip_ci.py omitted DIR MARKERS --release R --format F --build B [--summary FILE]
+        the markers found in the bucket, checked, and their note appended to DIR/ATTRIBUTION.txt before it is published.
 """
 import argparse
 import hashlib
@@ -42,6 +52,12 @@ BUILD_RE = re.compile(r"[0-9a-f]{16}")
 PART_RE = re.compile(rf"({NAME_RE})\.s(\d+)-(\d{{4}})\.p(\d{{3}})\.pmtiles")
 REC_RE = re.compile(rf"_build/({NAME_RE})/(\d+)/(\d+)\.json")
 RELEASE_RE = re.compile(r"\d{4}-\d{2}-\d{2}\.\d+")
+OMIT_RE = re.compile(r"_build/omitted/(\d+)/(\d+)\.json")
+
+# The one build and shard BNE_ROADZ_HK=off is accepted for (see the docstring); changing any value is a reviewed edit
+HK_OFF = {"build": "201352aeb0de6437", "release": "2026-12-16.0", "format": 1, "shards": 4096, "only": "3293",
+          "scope": "content", "lidar": "measure", "sha": "6c6f60b4c2736de4df848bb7e0ec31532964ef70"}
+HK_OMITTED = "z:hk3"
 
 
 def listing(path):
@@ -289,6 +305,96 @@ def published(a):
           f"{sum(int(p['bytes']) for p in idx['parts']) / 1e9:.1f} GB, all in the bucket")
 
 
+def hkoff(a):
+    """The guard of BNE_ROADZ_HK=off (raises SystemExit with the reason): see the module docstring."""
+    if a.roadz_hk in ("", "on"):
+        return
+    if a.roadz_hk != "off":
+        raise SystemExit(f"roadz_hk must be on or off: {a.roadz_hk!r}")
+    g = HK_OFF
+    want = {"build input": (a.build_input, g["build"]), "build": (a.build, g["build"]),
+            "release input": (a.release_input, g["release"]), "release": (a.release, g["release"]),
+            "format": (a.format, g["format"]), "shards": (a.shards, g["shards"]),
+            "only": (" ".join(a.only.split()), g["only"]), "scope": (a.scope, g["scope"]),
+            "lidar": (a.lidar, g["lidar"]), "code commit": (a.sha, g["sha"])}
+    for k, (got, ok) in want.items():
+        if got != ok:
+            raise SystemExit(f"roadz_hk=off is accepted only for build {g['build']}, shard {g['only']}: {k} is {got!r}, not {ok!r}")
+    if a.dry_run:
+        raise SystemExit("roadz_hk=off is not accepted in a dry run")
+    keys = strip_prefix(listing(a.listing), a.release, a.format, a.build) if a.listing else {}
+    if "pins.json" not in keys:
+        raise SystemExit("the bucket's listing of the build has no pins.json (not read, or not this build): refused")
+    shard = int(g["only"])
+    if "cells.index.json" in keys:
+        raise SystemExit("the build has its index already: refused")
+    for k in keys:
+        m = REC_RE.fullmatch(k)
+        if m and int(m.group(2)) == a.shards and int(m.group(3)) == shard:
+            raise SystemExit(f"shard {shard} has a record already: refused (never filled in place)")
+        if OMIT_RE.fullmatch(k):
+            raise SystemExit(f"{k}: the build has an omitted-section marker already: refused")
+    print(f"roadz_hk=off accepted: build {a.build}, shard {shard} only", file=sys.stderr)
+
+
+def hkmarker(a):
+    recs = os.path.join(a.stage, "records")
+    n = 0
+    for root, _d, files in os.walk(recs):
+        for f in files:
+            rel = os.path.relpath(os.path.join(root, f), recs).replace(os.sep, "/")
+            m = REC_RE.fullmatch(rel)
+            if not m:
+                continue
+            of, si = int(m.group(2)), int(m.group(3))
+            if (of, si) != (HK_OFF["shards"], int(HK_OFF["only"])) or a.build != HK_OFF["build"]:
+                raise SystemExit(f"{rel}: a record that roadz_hk=off may not have made")
+            doc = {"format": 1, "build": a.build, "release": a.release, "shard": si, "of": of, "section": HK_OMITTED,
+                   "roadz_hk": "off", "code": a.sha, "run": a.run,
+                   "note": "Hong Kong's measured road heights (section z:hk3) are not in this shard's cells: BNE_ROADZ_HK=off "
+                           "(the measurement did not finish in 5 h on the CI runner). Players read them from their sources "
+                           "as without CIP; `lacking` in the shard's record does not list them."}
+            dst = os.path.join(recs, "_build", "omitted", str(of), f"{si}.json")
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, sort_keys=True, indent=1)
+                fh.write("\n")
+            n += 1
+    print(json.dumps({"markers": n}))
+    if n == 0:
+        raise SystemExit("hkmarker: no record in the stage")
+
+
+def omitted(a):
+    found = []
+    for root, _d, files in os.walk(a.markers):
+        for f in sorted(files):
+            p = os.path.join(root, f)
+            rel = "_build/omitted/" + os.path.relpath(p, a.markers).replace(os.sep, "/")
+            if os.path.islink(p) or not OMIT_RE.fullmatch(rel) or os.path.getsize(p) > 8192:
+                raise SystemExit(f"{rel}: not a marker")
+            with open(p, encoding="utf-8") as fh:
+                d = json.load(fh)
+            m = OMIT_RE.fullmatch(rel)
+            if d.get("build") != a.build or d.get("release") != a.release or d.get("format") != 1 or a.format != 1 \
+                    or d.get("section") != HK_OMITTED or d.get("roadz_hk") != "off" \
+                    or (d.get("of"), d.get("shard")) != (int(m.group(1)), int(m.group(2))):
+                raise SystemExit(f"{rel}: a marker of another build or section")
+            found.append(f"shard {d['shard']} of {d['of']}: {d['section']}")
+    if not found:
+        print("no omitted sections")
+        return
+    note = ("\n\nOmitted sections (not in this build's cells; read by the players from their sources):\n"
+            + "".join(f"  - {x}: Hong Kong's measured road heights (BNE_ROADZ_HK=off)\n" for x in sorted(found)))
+    with open(os.path.join(a.dir, "ATTRIBUTION.txt"), "a", encoding="utf-8") as fh:
+        fh.write(note)
+    for x in sorted(found):
+        print(f"omitted: {x}")
+        if a.summary:
+            with open(a.summary, "a", encoding="utf-8") as fh:
+                fh.write(f"OMITTED: {x} (BNE_ROADZ_HK=off)\n")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -324,6 +430,34 @@ def main():
     q.add_argument("--build", required=True)
     q.add_argument("--format", type=int, required=True)
     q.add_argument("--listing", required=True)
+    h = sub.add_parser("hkoff")
+    h.add_argument("--roadz-hk", default="on")
+    h.add_argument("--release", required=True)
+    h.add_argument("--release-input", default="")
+    h.add_argument("--build", required=True)
+    h.add_argument("--build-input", default="")
+    h.add_argument("--format", type=int, required=True)
+    h.add_argument("--shards", type=int, required=True)
+    h.add_argument("--only", default="")
+    h.add_argument("--scope", default="")
+    h.add_argument("--lidar", default="")
+    h.add_argument("--sha", default="")
+    h.add_argument("--dry-run", type=int, default=0)
+    h.add_argument("--listing")
+    k = sub.add_parser("hkmarker")
+    k.add_argument("stage")
+    k.add_argument("--release", required=True)
+    k.add_argument("--format", type=int, required=True)
+    k.add_argument("--build", required=True)
+    k.add_argument("--sha", required=True)
+    k.add_argument("--run", default="")
+    w = sub.add_parser("omitted")
+    w.add_argument("dir")
+    w.add_argument("markers")
+    w.add_argument("--release", required=True)
+    w.add_argument("--format", type=int, required=True)
+    w.add_argument("--build", required=True)
+    w.add_argument("--summary")
     a = ap.parse_args()
     if getattr(a, "release", None) is not None and not RELEASE_RE.fullmatch(a.release):
         raise SystemExit(f"bad release {a.release!r}")
@@ -336,6 +470,12 @@ def main():
             raise SystemExit(f"pins: {type(e).__name__}: {e}")
     if not BUILD_RE.fullmatch(a.build):
         raise SystemExit(f"bad build {a.build!r}")
+    if a.cmd == "hkoff":
+        return hkoff(a)
+    if a.cmd == "hkmarker":
+        return hkmarker(a)
+    if a.cmd == "omitted":
+        return omitted(a)
     if a.cmd == "plan":
         if not 1 <= a.shards <= 65536:
             raise SystemExit("bad shards")

@@ -49,6 +49,13 @@
 #   dry_run:  build only (artifacts kept 3 days), no upload, no index (a fresh pin set, nothing stored)
 #   build:    blank: resume the unpublished build of this code, release and switches (the bucket's pointer), else a
 #             fresh pin set; "new": a fresh pin set (another build of today's weekly data); a build id: resume it
+#   roadz_hk: "on" (the default: Hong Kong's road heights are measured as the code does) or "off": BNE_ROADZ_HK=off for the
+#             shards of this run. ONE exception, guarded by tools/cip_ci.py hkoff (pins job): build 201352aeb0de6437
+#             (release 2026-12-16.0), shard 3293 only, no record of it yet. The CSDI sheet server (bulkdata.csdi.gov.hk)
+#             stalled that shard for more than 5 h twice (runs 50550171909, 50649326686); with the measurement off it takes
+#             ~20 min and only the 6 z10 units of Hong Kong lose their z:hk3 section (the players read it from their
+#             sources); the shard's record is uploaded with a marker (_build/omitted/<N>/<i>.json) that the publish job
+#             puts in the build's ATTRIBUTION.txt. Remove this input once that build is published.
 # Scheduled monthly on the 27th (the day after bnwt.yml) with the defaults.
 # Secrets (repo settings): R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY.
 name: cip
@@ -89,6 +96,9 @@ on:
       build:
         description: 'blank: resume the build in progress (its pin set), else a new one; "new": a new pin set; or a build id to resume'
         default: ""
+      roadz_hk:
+        description: '"on" (default), or "off" only for build 201352aeb0de6437, only=3293 (guarded; see the header)'
+        default: "on"
 
 permissions:
   contents: read
@@ -301,6 +311,27 @@ jobs:
           echo "$(wc -l < out/listing.txt) keys under cip$FORMAT/$RELEASE/$BUILD/" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "build=$BUILD (new pin set: $NEW)" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+      - name: roadz_hk=off only for the one guarded shard
+        env:
+          HK: ${{ github.event.inputs.roadz_hk || 'on' }}
+          RELEASE_IN: ${{ github.event.inputs.release || 'latest' }}
+          BUILD_IN: ${{ github.event.inputs.build }}
+          RELEASE: ${{ needs.prep.outputs.release }}
+          FORMAT: ${{ needs.prep.outputs.format }}
+          SHA: ${{ needs.prep.outputs.sha }}
+          BUILD: ${{ steps.pick.outputs.build || steps.dry.outputs.build }}
+          SHARDS: ${{ github.event.inputs.shards || '4096' }}
+          ONLY: ${{ github.event.inputs.only }}
+          SCOPE: ${{ github.event.inputs.scope || 'content' }}
+          LIDAR: ${{ github.event.inputs.lidar || 'measure' }}
+          DRY: ${{ github.event.inputs.dry_run == 'true' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          [[ "$HK" =~ ^(on|off)$ && "$SHARDS" =~ ^[0-9]+$ && "$FORMAT" =~ ^[0-9]+$ && "$ONLY" =~ ^[0-9\ ]*$ ]]
+          L=(); [ -s out/listing.txt ] && L=(--listing out/listing.txt)
+          python3 tools/cip_ci.py hkoff --roadz-hk "$HK" --release "$RELEASE" --release-input "$RELEASE_IN" --build "$BUILD" \
+            --build-input "$BUILD_IN" --format "$FORMAT" --shards "$SHARDS" --only "$ONLY" --scope "$SCOPE" --lidar "$LIDAR" \
+            --sha "$SHA" --dry-run "$DRY" "${L[@]}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
         with:
           name: pins
@@ -367,6 +398,7 @@ jobs:
       scope: ${{ github.event.inputs.scope || 'content' }}
       workers: ${{ github.event.inputs.workers || '4' }}
       dry_run: ${{ github.event.inputs.dry_run == 'true' }}
+      roadz_hk: ${{ github.event.inputs.roadz_hk || 'on' }}
     secrets:
       R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
       R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -493,6 +525,11 @@ jobs:
             --listing in/listing.txt | tee -a "$GITHUB_STEP_SUMMARY"
           P="s3://$BUCKET/cip$FORMAT/$RELEASE"
           CP=(--endpoint-url "$R2" --only-show-errors)
+          # (a shard built with BNE_ROADZ_HK=off carries a marker: its omitted section goes into ATTRIBUTION.txt and the summary)
+          mkdir -p omitted
+          aws s3 sync "$P/$BUILD/_build/omitted/" omitted/ "${CP[@]}"
+          python3 tools/cip_ci.py omitted in/pub omitted --release "$RELEASE" --format "$FORMAT" --build "$BUILD" \
+            --summary "$GITHUB_STEP_SUMMARY"
           aws s3 cp in/pub/ATTRIBUTION.txt "$P/$BUILD/ATTRIBUTION.txt" "${CP[@]}" --content-type "text/plain; charset=utf-8"
           for f in airports.csv.gz runways.csv.gz; do
             aws s3 cp "in/pub/$f" "$P/$BUILD/$f" "${CP[@]}" --content-type application/octet-stream \

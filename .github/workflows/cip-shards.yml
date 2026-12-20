@@ -25,6 +25,7 @@ on:
       scope: {type: string, default: "all"}
       workers: {type: string, default: "4"}
       dry_run: {type: boolean, default: false}
+      roadz_hk: {type: string, default: "on"}      # ("off": the guarded shard of cip.yml only; checked by its pins job)
     secrets:
       R2_ACCOUNT_ID: {required: false}
       R2_ACCESS_KEY_ID: {required: false}
@@ -49,9 +50,11 @@ jobs:
           LIDAR: ${{ inputs.lidar }}
           SCOPE: ${{ inputs.scope }}
           WORKERS: ${{ inputs.workers }}
+          HK: ${{ inputs.roadz_hk }}
         run: |
           [[ "$SHARDS" =~ ^[0-9\ ]+$ && "$OF" =~ ^[0-9]+$ && "$SHA" =~ ^[0-9a-f]{40}$ && "$BUILD" =~ ^[0-9a-f]{16}$ \
-             && "$RELEASE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]+$ && "$WORKERS" =~ ^[1-8]$ && "$LIDAR" =~ ^(measure|skip)$ && "$SCOPE" =~ ^(all|content|roads)$ ]]
+             && "$RELEASE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]+$ && "$WORKERS" =~ ^[1-8]$ && "$LIDAR" =~ ^(measure|skip)$ && "$SCOPE" =~ ^(all|content|roads)$ \
+             && "$HK" =~ ^(on|off)$ ]]
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
           repository: TecnaGamer/BeamNG.Earth
@@ -76,6 +79,14 @@ jobs:
           set -euo pipefail
           python3 -c 'import json, sys; d = json.load(open("pins/pins.json")); sys.exit(0 if d.get("build") == sys.argv[1] else "the pin set is of build " + str(d.get("build")))' "$BUILD"
           echo "PINS=$PWD/pins/pins.json" >> "$GITHUB_ENV"
+      - name: "Hong Kong road heights off (guarded in the pins job of cip.yml: build 201352aeb0de6437, shard 3293)"
+        if: ${{ inputs.roadz_hk == 'off' }}
+        env:
+          SHARDS: ${{ inputs.shards }}
+          BUILD: ${{ inputs.build }}
+        run: |
+          [ "$SHARDS" = "3293" ] && [ "$BUILD" = "201352aeb0de6437" ] || { echo "::error::BNE_ROADZ_HK=off is for shard 3293 of build 201352aeb0de6437 only"; exit 1; }
+          echo "BNE_ROADZ_HK=off" >> "$GITHUB_ENV"
       - name: Packages and room on the runner
         run: |
           python -m pip install -q -r code/server/requirements.txt
@@ -175,10 +186,17 @@ jobs:
           RELEASE: ${{ inputs.release }}
           FORMAT: ${{ inputs.format }}
           BUILD: ${{ inputs.build }}
+          HK: ${{ inputs.roadz_hk }}
+          SHA: ${{ inputs.sha }}
+          RUN: ${{ github.run_id }}
         run: |
           set -euo pipefail
           python3 tools/cip_ci.py check in stage --release "$RELEASE" --format "$FORMAT" --build "$BUILD" | tee -a "$GITHUB_STEP_SUMMARY"
           P="s3://bnge-tiles/cip$FORMAT/$RELEASE/$BUILD"
+          # (a shard built with BNE_ROADZ_HK=off: its marker, made here from the accepted record, goes up before the record)
+          if [ "$HK" = "off" ]; then
+            python3 tools/cip_ci.py hkmarker stage --release "$RELEASE" --format "$FORMAT" --build "$BUILD" --sha "$SHA" --run "$RUN"
+          fi
           aws configure set default.s3.multipart_chunksize 64MB
           if [ -d stage/parts ]; then
             ok=0
@@ -189,9 +207,13 @@ jobs:
             done
             [ "$ok" -eq 1 ] || { echo "::error::parts not uploaded (records held back: run the workflow again)"; exit 1; }
           fi
+          if [ -d stage/records/_build/omitted ]; then
+            aws s3 cp stage/records/_build/omitted "$P/_build/omitted" --recursive --endpoint-url "$R2" --only-show-errors \
+              --content-type application/json --cache-control "no-cache"
+          fi
           if [ -d stage/records ]; then
-            aws s3 cp stage/records "$P" --recursive --endpoint-url "$R2" --only-show-errors --content-type application/json \
-              --cache-control "no-cache"
+            aws s3 cp stage/records "$P" --recursive --exclude "_build/omitted/*" --endpoint-url "$R2" --only-show-errors \
+              --content-type application/json --cache-control "no-cache"
           fi
       - name: The artifact, now in the bucket, deleted
         if: ${{ success() }}
