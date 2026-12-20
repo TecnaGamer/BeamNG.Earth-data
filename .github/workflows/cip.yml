@@ -243,6 +243,29 @@ jobs:
         with:
           name: pins-fresh
           path: fresh
+      - name: roadz_hk=off, the inputs alone, before anything is written
+        env:
+          HK: ${{ github.event.inputs.roadz_hk || 'on' }}
+          CODE_REF: ${{ github.event.inputs.code_ref }}
+          RELEASE_IN: ${{ github.event.inputs.release || 'latest' }}
+          BUILD_IN: ${{ github.event.inputs.build }}
+          RELEASE: ${{ needs.prep.outputs.release }}
+          FORMAT: ${{ needs.prep.outputs.format }}
+          SHA: ${{ needs.prep.outputs.sha }}
+          SHARDS: ${{ github.event.inputs.shards || '4096' }}
+          ONLY: ${{ github.event.inputs.only }}
+          SCOPE: ${{ github.event.inputs.scope || 'content' }}
+          LIDAR: ${{ github.event.inputs.lidar || 'measure' }}
+          DRY: ${{ github.event.inputs.dry_run == 'true' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          [[ "$HK" =~ ^(on|off)$ ]] || { echo "::error::roadz_hk must be on or off"; exit 1; }
+          if [ "$HK" = off ]; then
+            [[ "$SHARDS" =~ ^[0-9]+$ && "$FORMAT" =~ ^[0-9]+$ && "$BUILD_IN" =~ ^[0-9a-f]{16}$ ]] || { echo "::error::roadz_hk=off needs the build id"; exit 1; }
+            python3 tools/cip_ci.py hkoff --static --roadz-hk off --code-ref-input "$CODE_REF" --release "$RELEASE" --release-input "$RELEASE_IN" \
+              --build "$BUILD_IN" --build-input "$BUILD_IN" --format "$FORMAT" --shards "$SHARDS" --only "$ONLY" --scope "$SCOPE" \
+              --lidar "$LIDAR" --sha "$SHA" --dry-run "$DRY" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - id: dry
         if: ${{ github.event.inputs.dry_run == 'true' }}
         name: A dry run's pin set (the fresh one; nothing stored)
@@ -272,6 +295,7 @@ jobs:
           FORMAT: ${{ needs.prep.outputs.format }}
           KEY: ${{ needs.prep.outputs.plan_key }}
           WANT: ${{ github.event.inputs.build }}
+          HK: ${{ github.event.inputs.roadz_hk || 'on' }}
         run: |
           set -euo pipefail
           [[ "$WANT" =~ ^([0-9a-f]{16}|new)?$ ]] || { echo "::error::build must be blank, \"new\" or a build id: $WANT"; exit 1; }
@@ -307,13 +331,18 @@ jobs:
             aws s3 cp open.json "$P/open/$KEY.json" "${CP[@]}" --content-type application/json --cache-control "no-cache"
           fi
           # (aws s3 ls exits 1 on an empty prefix: a new build has no keys yet)
-          aws s3 ls "$P/$BUILD/" --recursive --endpoint-url "$R2" > out/listing.txt || true
+          if [ "$HK" = off ]; then
+            aws s3 ls "$P/$BUILD/" --recursive --endpoint-url "$R2" > out/listing.txt     # (the guard reads it: a failed listing fails here)
+          else
+            aws s3 ls "$P/$BUILD/" --recursive --endpoint-url "$R2" > out/listing.txt || true
+          fi
           echo "$(wc -l < out/listing.txt) keys under cip$FORMAT/$RELEASE/$BUILD/" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "build=$BUILD (new pin set: $NEW)" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "build=$BUILD" >> "$GITHUB_OUTPUT"
       - name: roadz_hk=off only for the one guarded shard
         env:
           HK: ${{ github.event.inputs.roadz_hk || 'on' }}
+          CODE_REF: ${{ github.event.inputs.code_ref }}
           RELEASE_IN: ${{ github.event.inputs.release || 'latest' }}
           BUILD_IN: ${{ github.event.inputs.build }}
           RELEASE: ${{ needs.prep.outputs.release }}
@@ -329,8 +358,8 @@ jobs:
           set -euo pipefail
           [[ "$HK" =~ ^(on|off)$ && "$SHARDS" =~ ^[0-9]+$ && "$FORMAT" =~ ^[0-9]+$ && "$ONLY" =~ ^[0-9\ ]*$ ]]
           L=(); [ -s out/listing.txt ] && L=(--listing out/listing.txt)
-          python3 tools/cip_ci.py hkoff --roadz-hk "$HK" --release "$RELEASE" --release-input "$RELEASE_IN" --build "$BUILD" \
-            --build-input "$BUILD_IN" --format "$FORMAT" --shards "$SHARDS" --only "$ONLY" --scope "$SCOPE" --lidar "$LIDAR" \
+          python3 tools/cip_ci.py hkoff --roadz-hk "$HK" --code-ref-input "$CODE_REF" --release "$RELEASE" --release-input "$RELEASE_IN" \
+            --build "$BUILD" --build-input "$BUILD_IN" --format "$FORMAT" --shards "$SHARDS" --only "$ONLY" --scope "$SCOPE" --lidar "$LIDAR" \
             --sha "$SHA" --dry-run "$DRY" "${L[@]}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
         with:
@@ -526,10 +555,11 @@ jobs:
           P="s3://$BUCKET/cip$FORMAT/$RELEASE"
           CP=(--endpoint-url "$R2" --only-show-errors)
           # (a shard built with BNE_ROADZ_HK=off carries a marker: its omitted section goes into ATTRIBUTION.txt and the summary)
-          mkdir -p omitted
+          mkdir -p omitted recs/_build/cells
           aws s3 sync "$P/$BUILD/_build/omitted/" omitted/ "${CP[@]}"
+          aws s3 sync "$P/$BUILD/_build/cells/" recs/_build/cells/ "${CP[@]}" --exclude "*" --include "*/*.json"
           python3 tools/cip_ci.py omitted in/pub omitted --release "$RELEASE" --format "$FORMAT" --build "$BUILD" \
-            --summary "$GITHUB_STEP_SUMMARY"
+            --records recs --summary "$GITHUB_STEP_SUMMARY"
           aws s3 cp in/pub/ATTRIBUTION.txt "$P/$BUILD/ATTRIBUTION.txt" "${CP[@]}" --content-type "text/plain; charset=utf-8"
           for f in airports.csv.gz runways.csv.gz; do
             aws s3 cp "in/pub/$f" "$P/$BUILD/$f" "${CP[@]}" --content-type application/octet-stream \

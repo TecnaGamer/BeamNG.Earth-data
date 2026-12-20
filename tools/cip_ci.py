@@ -28,15 +28,18 @@ bnwt_ci.py's checks for the CIP layout: one archive "cells" per build, under cip
         before it is published: every part the index names is in the bucket's listing with its size, ids in order, the
         release, format and build right, the airports files' SHA-256 as the index says.
     cip_ci.py hkoff --roadz-hk on|off ... --listing L.txt
-        the guard of the one narrow exception (2026-12-20, shard 3293 of build 201352aeb0de6437: Hong Kong's road-height
+        the guard (also with --static: the inputs alone, before anything is written; the pins job runs it twice and the
+        upload job again on a fresh listing) of the one narrow exception (2026-12-20, shard 3293 of build 201352aeb0de6437: Hong Kong's road-height
         measurement stalls the shard for more than 5 h): "off" is accepted for exactly that build, release, format,
-        shard count, shard, scope, lidar switch and code commit, a named build that has its pin set in the bucket and no
+        shard count, shard (literally), scope, lidar switch and code commit (code_ref given as that full SHA), a named build that has its pin set in the bucket and no
         record of the shard nor an index, and never in a dry run; anything else is an error. "on" (the default): nothing.
     cip_ci.py hkmarker STAGE --release R --format F --build B --sha S --run ID
         the marker of every shard record in STAGE/records, made by this script from the accepted record (never from the
         artifact): STAGE/records/_build/omitted/<N>/<i>.json, uploaded before the records (a record never lacks it).
-    cip_ci.py omitted DIR MARKERS --release R --format F --build B [--summary FILE]
-        the markers found in the bucket, checked, and their note appended to DIR/ATTRIBUTION.txt before it is published.
+    cip_ci.py omitted DIR MARKERS --release R --format F --build B --records RECDIR [--summary FILE]
+        the markers found in the bucket, checked against the bucket's records (a marker names its record's SHA-256: one
+        that names another record is ignored with a warning), and their note appended to DIR/ATTRIBUTION.txt before the
+        index is published.
 """
 import argparse
 import hashlib
@@ -312,16 +315,20 @@ def hkoff(a):
     if a.roadz_hk != "off":
         raise SystemExit(f"roadz_hk must be on or off: {a.roadz_hk!r}")
     g = HK_OFF
-    want = {"build input": (a.build_input, g["build"]), "build": (a.build, g["build"]),
+    want = {"code_ref input": (a.code_ref_input, g["sha"]), "build input": (a.build_input, g["build"]),
+            "build": (a.build, g["build"]),
             "release input": (a.release_input, g["release"]), "release": (a.release, g["release"]),
             "format": (a.format, g["format"]), "shards": (a.shards, g["shards"]),
-            "only": (" ".join(a.only.split()), g["only"]), "scope": (a.scope, g["scope"]),
+            "only": (a.only, g["only"]), "scope": (a.scope, g["scope"]),
             "lidar": (a.lidar, g["lidar"]), "code commit": (a.sha, g["sha"])}
     for k, (got, ok) in want.items():
         if got != ok:
             raise SystemExit(f"roadz_hk=off is accepted only for build {g['build']}, shard {g['only']}: {k} is {got!r}, not {ok!r}")
     if a.dry_run:
         raise SystemExit("roadz_hk=off is not accepted in a dry run")
+    if a.static:        # (before anything is written: the pins job's first step; the bucket's state is checked after)
+        print("roadz_hk=off: the inputs are the guarded tuple", file=sys.stderr)
+        return
     keys = strip_prefix(listing(a.listing), a.release, a.format, a.build) if a.listing else {}
     if "pins.json" not in keys:
         raise SystemExit("the bucket's listing of the build has no pins.json (not read, or not this build): refused")
@@ -332,8 +339,8 @@ def hkoff(a):
         m = REC_RE.fullmatch(k)
         if m and int(m.group(2)) == a.shards and int(m.group(3)) == shard:
             raise SystemExit(f"shard {shard} has a record already: refused (never filled in place)")
-        if OMIT_RE.fullmatch(k):
-            raise SystemExit(f"{k}: the build has an omitted-section marker already: refused")
+        # (a marker without a record is what an upload cut off leaves: the next upload replaces it; `omitted` ignores a
+        # marker whose record is not the one it names)
     print(f"roadz_hk=off accepted: build {a.build}, shard {shard} only", file=sys.stderr)
 
 
@@ -347,10 +354,11 @@ def hkmarker(a):
             if not m:
                 continue
             of, si = int(m.group(2)), int(m.group(3))
+            rsha = sha256(os.path.join(root, f))
             if (of, si) != (HK_OFF["shards"], int(HK_OFF["only"])) or a.build != HK_OFF["build"]:
                 raise SystemExit(f"{rel}: a record that roadz_hk=off may not have made")
             doc = {"format": 1, "build": a.build, "release": a.release, "shard": si, "of": of, "section": HK_OMITTED,
-                   "roadz_hk": "off", "code": a.sha, "run": a.run,
+                   "roadz_hk": "off", "code": a.sha, "run": a.run, "record_sha256": rsha,
                    "note": "Hong Kong's measured road heights (section z:hk3) are not in this shard's cells: BNE_ROADZ_HK=off "
                            "(the measurement did not finish in 5 h on the CI runner). Players read them from their sources "
                            "as without CIP; `lacking` in the shard's record does not list them."}
@@ -366,7 +374,7 @@ def hkmarker(a):
 
 
 def omitted(a):
-    found = []
+    found, stale = [], []
     for root, _d, files in os.walk(a.markers):
         for f in sorted(files):
             p = os.path.join(root, f)
@@ -380,7 +388,13 @@ def omitted(a):
                     or d.get("section") != HK_OMITTED or d.get("roadz_hk") != "off" \
                     or (d.get("of"), d.get("shard")) != (int(m.group(1)), int(m.group(2))):
                 raise SystemExit(f"{rel}: a marker of another build or section")
+            rp = os.path.join(a.records, "_build", "cells", str(d["of"]), f"{d['shard']}.json") if a.records else ""
+            if not rp or not os.path.isfile(rp) or sha256(rp) != d.get("record_sha256"):
+                stale.append(f"shard {d['shard']} of {d['of']}")      # (an upload cut off before its record, or a later shard record)
+                continue
             found.append(f"shard {d['shard']} of {d['of']}: {d['section']}")
+    for x in stale:
+        print(f"::warning::omitted marker of {x} ignored: the bucket's record is not the one it names")
     if not found:
         print("no omitted sections")
         return
@@ -443,6 +457,8 @@ def main():
     h.add_argument("--lidar", default="")
     h.add_argument("--sha", default="")
     h.add_argument("--dry-run", type=int, default=0)
+    h.add_argument("--code-ref-input", default="")
+    h.add_argument("--static", action="store_true")
     h.add_argument("--listing")
     k = sub.add_parser("hkmarker")
     k.add_argument("stage")
@@ -458,6 +474,7 @@ def main():
     w.add_argument("--format", type=int, required=True)
     w.add_argument("--build", required=True)
     w.add_argument("--summary")
+    w.add_argument("--records", default="")
     a = ap.parse_args()
     if getattr(a, "release", None) is not None and not RELEASE_RE.fullmatch(a.release):
         raise SystemExit(f"bad release {a.release!r}")

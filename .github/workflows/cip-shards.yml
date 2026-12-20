@@ -79,13 +79,23 @@ jobs:
           set -euo pipefail
           python3 -c 'import json, sys; d = json.load(open("pins/pins.json")); sys.exit(0 if d.get("build") == sys.argv[1] else "the pin set is of build " + str(d.get("build")))' "$BUILD"
           echo "PINS=$PWD/pins/pins.json" >> "$GITHUB_ENV"
-      - name: "Hong Kong road heights off (guarded in the pins job of cip.yml: build 201352aeb0de6437, shard 3293)"
+      - name: "Hong Kong road heights off (guarded in the pins job of cip.yml and again in the upload job)"
         if: ${{ inputs.roadz_hk == 'off' }}
         env:
           SHARDS: ${{ inputs.shards }}
+          OF: ${{ inputs.of }}
           BUILD: ${{ inputs.build }}
+          SHA: ${{ inputs.sha }}
+          RELEASE: ${{ inputs.release }}
+          FORMAT: ${{ inputs.format }}
+          SCOPE: ${{ inputs.scope }}
+          LIDAR: ${{ inputs.lidar }}
+          DRY: ${{ inputs.dry_run }}
         run: |
-          [ "$SHARDS" = "3293" ] && [ "$BUILD" = "201352aeb0de6437" ] || { echo "::error::BNE_ROADZ_HK=off is for shard 3293 of build 201352aeb0de6437 only"; exit 1; }
+          [ "$SHARDS" = "3293" ] && [ "$OF" = "4096" ] && [ "$BUILD" = "201352aeb0de6437" ] && [ "$RELEASE" = "2026-12-16.0" ] \
+            && [ "$FORMAT" = "1" ] && [ "$SCOPE" = "content" ] && [ "$LIDAR" = "measure" ] && [ "$DRY" = "false" ] \
+            && [ "$SHA" = "6c6f60b4c2736de4df848bb7e0ec31532964ef70" ] \
+            || { echo "::error::BNE_ROADZ_HK=off is for shard 3293 of build 201352aeb0de6437 only"; exit 1; }
           echo "BNE_ROADZ_HK=off" >> "$GITHUB_ENV"
       - name: Packages and room on the runner
         run: |
@@ -189,12 +199,22 @@ jobs:
           HK: ${{ inputs.roadz_hk }}
           SHA: ${{ inputs.sha }}
           RUN: ${{ github.run_id }}
+          OF: ${{ inputs.of }}
+          ONLY: ${{ inputs.shards }}
+          SCOPE: ${{ inputs.scope }}
+          LIDAR: ${{ inputs.lidar }}
         run: |
           set -euo pipefail
           python3 tools/cip_ci.py check in stage --release "$RELEASE" --format "$FORMAT" --build "$BUILD" | tee -a "$GITHUB_STEP_SUMMARY"
           P="s3://bnge-tiles/cip$FORMAT/$RELEASE/$BUILD"
           # (a shard built with BNE_ROADZ_HK=off: its marker, made here from the accepted record, goes up before the record)
           if [ "$HK" = "off" ]; then
+            # (a fresh listing, never the one of the plan: a rerun of this job after the shard or the index is in the bucket
+            # is refused before anything is written; a failed listing fails the job)
+            aws s3 ls "$P/" --recursive --endpoint-url "$R2" > fresh-listing.txt
+            python3 tools/cip_ci.py hkoff --roadz-hk off --code-ref-input "$SHA" --release "$RELEASE" --release-input "$RELEASE" \
+              --build "$BUILD" --build-input "$BUILD" --format "$FORMAT" --shards "$OF" --only "$ONLY" --scope "$SCOPE" \
+              --lidar "$LIDAR" --sha "$SHA" --dry-run 0 --listing fresh-listing.txt
             python3 tools/cip_ci.py hkmarker stage --release "$RELEASE" --format "$FORMAT" --build "$BUILD" --sha "$SHA" --run "$RUN"
           fi
           aws configure set default.s3.multipart_chunksize 64MB
@@ -210,6 +230,9 @@ jobs:
           if [ -d stage/records/_build/omitted ]; then
             aws s3 cp stage/records/_build/omitted "$P/_build/omitted" --recursive --endpoint-url "$R2" --only-show-errors \
               --content-type application/json --cache-control "no-cache"
+          fi
+          if [ -d stage/records/_build/omitted ]; then
+            echo "::warning::OMITTED section z:hk3 (BNE_ROADZ_HK=off): shard $ONLY of $OF is uploaded without Hong Kong's measured road heights; marker _build/omitted/$OF/$ONLY.json" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           if [ -d stage/records ]; then
             aws s3 cp stage/records "$P" --recursive --exclude "_build/omitted/*" --endpoint-url "$R2" --only-show-errors \

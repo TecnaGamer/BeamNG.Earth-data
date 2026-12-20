@@ -43,14 +43,15 @@ def listing(tmp, keys):
     return p
 
 
-def hkoff(tmp, keys=('pins.json', '_build/cells/4096/0.json'), **kw):
-    a = dict(roadz_hk='off', release=R, release_input=R, build=B, build_input=B, format=1, shards=4096, only='3293',
+def hkoff(tmp, keys=('pins.json', '_build/cells/4096/0.json'), static=False, **kw):
+    a = dict(roadz_hk='off', code_ref_input=SHA, release=R, release_input=R, build=B, build_input=B, format=1, shards=4096, only='3293',
              scope='content', lidar='measure', sha=SHA, dry_run=0)
     a.update(kw)
-    argv = ['hkoff']
+    argv = ['hkoff'] + (['--static'] if static else [])
     for k, v in a.items():
         argv += ['--' + k.replace('_', '-'), v]
-    argv += ['--listing', listing(tmp, keys)]
+    if not static:
+        argv += ['--listing', listing(tmp, keys)]
     return run(*argv)
 
 
@@ -72,25 +73,43 @@ class GuardTest(unittest.TestCase):
             self.assertEqual(hkoff(self.tmp, roadz_hk=v, only='', build_input='', sha='x' * 40, scope='all')[0], 0)
 
     def test_refuses_anything_else(self):
-        for bad in (dict(only='3292'), dict(only='3293 3294'), dict(only=''), dict(build_input=''), dict(build_input='new'),
-                    dict(build='0123456789abcdef', build_input='0123456789abcdef'), dict(release='2026-12-17.0'),
-                    dict(release_input='latest'), dict(release_input='pinned'), dict(shards=2048), dict(scope='all'),
-                    dict(scope='roads'), dict(lidar='skip'), dict(sha='a' * 40), dict(dry_run=1), dict(roadz_hk='OFF'),
-                    dict(roadz_hk='yes'), dict(format=2)):
+        for bad, why in ((dict(only='3292'), 'only'), (dict(only='3293 3294'), 'only'), (dict(only=' 3293 '), 'only'),
+                         (dict(only=''), 'only'), (dict(build_input=''), 'build input'), (dict(build_input='new'), 'build input'),
+                         (dict(build='0123456789abcdef', build_input='0123456789abcdef'), 'build input'),
+                         (dict(build='0123456789abcdef'), 'build'),
+                         (dict(release='2026-12-17.0'), 'release'), (dict(release_input='latest'), 'release input'),
+                         (dict(release_input='pinned'), 'release input'), (dict(shards=2048), 'shards'),
+                         (dict(scope='all'), 'scope'), (dict(scope='roads'), 'scope'), (dict(lidar='skip'), 'lidar'),
+                         (dict(sha='a' * 40), 'code commit'), (dict(code_ref_input='v1.11.5-beta'), 'code_ref input'),
+                         (dict(code_ref_input=''), 'code_ref input'), (dict(dry_run=1), 'dry run'),
+                         (dict(roadz_hk='OFF'), 'on or off'), (dict(roadz_hk='yes'), 'on or off'), (dict(format=2), 'format')):
             code, _o, _e = hkoff(self.tmp, **bad)
             self.assertIsInstance(code, str, bad)
+            self.assertIn(why, code, bad)
+            code, _o, _e = hkoff(self.tmp, static=True, **bad)       # (the same inputs refused before anything is written)
+            self.assertIsInstance(code, str, bad)
+
+    def test_static_accepts_the_tuple_without_a_listing(self):
+        self.assertEqual(hkoff(self.tmp, static=True)[0], 0)
 
     def test_refuses_a_filled_in_place_shard(self):
-        for keys in (('pins.json', '_build/cells/4096/3293.json'), ('pins.json', 'cells.index.json'),
-                     ('pins.json', '_build/omitted/4096/3293.json')):
-            self.assertIsInstance(hkoff(self.tmp, keys=keys)[0], str, keys)
+        for keys, why in ((('pins.json', '_build/cells/4096/3293.json'), 'record'),
+                          (('pins.json', 'cells.index.json'), 'index')):
+            code = hkoff(self.tmp, keys=keys)[0]
+            self.assertIsInstance(code, str, keys)
+            self.assertIn(why, code)
+
+    def test_a_marker_without_a_record_is_the_retry_path(self):
+        self.assertEqual(hkoff(self.tmp, keys=('pins.json', '_build/omitted/4096/3293.json'))[0], 0)
 
     def test_other_shards_records_are_fine(self):
         self.assertEqual(hkoff(self.tmp, keys=('pins.json', '_build/cells/4096/3292.json', '_build/cells/2048/3293.json'))[0], 0)
 
     def test_an_empty_or_unread_listing_is_refused(self):
-        self.assertIsInstance(hkoff(self.tmp, keys=())[0], str)
-        self.assertIsInstance(hkoff(self.tmp, keys=('_build/cells/4096/0.json',))[0], str)
+        for keys in ((), ('_build/cells/4096/0.json',)):
+            code = hkoff(self.tmp, keys=keys)[0]
+            self.assertIsInstance(code, str)
+            self.assertIn('pins.json', code)
 
 
 def record(of=4096, shard=3293):
@@ -141,7 +160,8 @@ class MarkerTest(unittest.TestCase):
         Path(pub, 'ATTRIBUTION.txt').write_text('Overture etc.\n')
         summ = os.path.join(self.tmp, 'sum.md')
         mk = os.path.join(self.tmp, 'stage', 'records', '_build', 'omitted')
-        code, out, err = run('omitted', pub, mk, '--release', R, '--format', 1, '--build', B, '--summary', summ)
+        rr = os.path.join(self.tmp, 'stage', 'records')
+        code, out, err = run('omitted', pub, mk, '--release', R, '--format', 1, '--build', B, '--summary', summ, '--records', rr)
         self.assertEqual(code, 0, err)
         txt = Path(pub, 'ATTRIBUTION.txt').read_text()
         self.assertTrue(txt.startswith('Overture etc.\n'))
@@ -157,6 +177,39 @@ class MarkerTest(unittest.TestCase):
         self.assertEqual(run('omitted', pub, empty, '--release', R, '--format', 1, '--build', B)[0], 0)
         self.assertEqual(Path(pub, 'ATTRIBUTION.txt').read_text(), 'x\n')
 
+    def test_marker_names_its_record(self):
+        Path(self.rec, '3293.json').write_text(json.dumps(record()))
+        self.marker()
+        pub = os.path.join(self.tmp, 'pub')
+        os.makedirs(pub)
+        Path(pub, 'ATTRIBUTION.txt').write_text('x\n')
+        mk = os.path.join(self.tmp, 'stage', 'records', '_build', 'omitted')
+        other = os.path.join(self.tmp, 'bucket', '_build', 'cells', '4096')      # (the bucket's record: another build of the shard)
+        os.makedirs(other)
+        Path(other, '3293.json').write_text(json.dumps(dict(record(), parts=[{'file': 'other'}])))
+        for recs in (os.path.join(self.tmp, 'bucket'), os.path.join(self.tmp, 'nothing')):
+            code, out, err = run('omitted', pub, mk, '--release', R, '--format', 1, '--build', B, '--records', recs)
+            self.assertEqual(code, 0, err)
+            self.assertIn('ignored', out)
+        self.assertEqual(Path(pub, 'ATTRIBUTION.txt').read_text(), 'x\n')
+
+    def test_check_then_marker_then_note(self):
+        # the whole path on a record that `check` accepts (no parts): check -> stage -> hkmarker -> omitted
+        inp = os.path.join(self.tmp, 'in', '_build', 'cells', '4096')
+        os.makedirs(inp)
+        rec = dict(record(), plan={'build': B, 'inputs': {'code': {'overture': R, 'cip': [1]}}})
+        Path(inp, '3293.json').write_text(json.dumps(rec))
+        st = os.path.join(self.tmp, 'st')
+        self.assertEqual(run('check', os.path.join(self.tmp, 'in'), st, '--release', R, '--format', 1, '--build', B)[0], 0)
+        self.assertEqual(run('hkmarker', st, '--release', R, '--format', 1, '--build', B, '--sha', SHA, '--run', '9')[0], 0)
+        pub = os.path.join(self.tmp, 'pub')
+        os.makedirs(pub)
+        Path(pub, 'ATTRIBUTION.txt').write_text('a\n')
+        code, out, err = run('omitted', pub, os.path.join(st, 'records', '_build', 'omitted'), '--release', R, '--format', 1,
+                             '--build', B, '--records', os.path.join(st, 'records'))
+        self.assertEqual(code, 0, err)
+        self.assertIn('shard 3293 of 4096: z:hk3', Path(pub, 'ATTRIBUTION.txt').read_text())
+
     def test_marker_of_another_build_is_refused(self):
         d = os.path.join(self.tmp, 'mk', '4096')
         os.makedirs(d)
@@ -165,7 +218,9 @@ class MarkerTest(unittest.TestCase):
         pub = os.path.join(self.tmp, 'pub')
         os.makedirs(pub)
         Path(pub, 'ATTRIBUTION.txt').write_text('x\n')
-        self.assertIsInstance(run('omitted', pub, os.path.join(self.tmp, 'mk'), '--release', R, '--format', 1, '--build', B)[0], str)
+        code = run('omitted', pub, os.path.join(self.tmp, 'mk'), '--release', R, '--format', 1, '--build', B)[0]
+        self.assertIsInstance(code, str)
+        self.assertIn('another build', code)
 
     def test_plan_ignores_markers(self):
         lst = listing(self.tmp, ['pins.json', '_build/omitted/4096/3293.json'])
