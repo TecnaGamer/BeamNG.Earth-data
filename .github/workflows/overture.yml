@@ -172,19 +172,22 @@ jobs:
           # (GitHub's bash runs this with -e: a failing build or count is caught with `|| rc=$?`, never ending the step
           # before every release is built and counted; the next step judges them. The loop itself still fails the step:
           # no release, or a bad one)
-          RS="$NEW"; [ "$OLD_LISTED" = true ] && RS="$OLD $NEW"
-          [ -n "${RS// /}" ] || { echo "::error::no release to build"; exit 1; }
-          for R in $RS; do
-            [[ "$R" =~ ^20[2-9][0-9]-[0-9]{2}-[0-9]{2}\.[0-9]{1,2}$ ]] || { echo "::error::bad release $R"; exit 1; }
+          RE='^20[2-9][0-9]-[0-9]{2}-[0-9]{2}\.[0-9]{1,2}$'
+          RS=("$NEW"); [ "$OLD_LISTED" = true ] && RS=("$OLD" "$NEW")
+          for R in "${RS[@]}"; do
+            [[ "$R" =~ $RE ]] || { echo "::error::bad or empty release '$R'"; exit 1; }
+          done
+          rm -f cmd-failures.txt
+          for R in "${RS[@]}"; do
             echo "::group::corpus on $R"
             rc=0
             BNGE_OVERTURE_RELEASE="$R" python code/tools/portcheck/build.py --online --cache "$RUNNER_TEMP/c-$R" \
               --out "out-$R" 2>&1 | tee "build-$R.txt" || rc=$?
-            [ "$rc" = 0 ] || echo "::warning::the corpus build on $R exited $rc (the next step judges)"
+            [ "$rc" = 0 ] || { echo "::warning::the corpus build on $R exited $rc (the next step judges)"; echo "corpus build on $R exited $rc" >> cmd-failures.txt; }
             rc=0
             BNGE_OVERTURE_RELEASE="$R" python data/tools/overture_appcode.py counts --tree code \
               --cache "$RUNNER_TEMP/c-$R" --plans "out-$R" --out "counts-$R.json" 2>&1 | tail -20 || rc=$?
-            [ "$rc" = 0 ] || echo "::warning::the counts on $R exited $rc (the next step judges)"
+            [ "$rc" = 0 ] || { echo "::warning::the counts on $R exited $rc (the next step judges)"; echo "counts on $R exited $rc" >> cmd-failures.txt; }
             echo "::endgroup::"
           done
           exit 0      # (the next step judges)
@@ -201,6 +204,10 @@ jobs:
           fi
           python3 data/tools/overture_ci.py corpus --corpus code/tools/portcheck/corpus.json --release "$NEW" \
             --out "out-$NEW" --log "build-$NEW.txt" --counts "counts-$NEW.json" "${OLDARGS[@]}" > check.md || rc=$?
+          if [ -s cmd-failures.txt ]; then      # (a command that failed after publishing part of its output still fails the leg)
+            { echo; echo "### Commands that failed"; sed 's/^/- /' cmd-failures.txt; } >> check.md
+            rc=1
+          fi
           cat check.md | tee -a "$GITHUB_STEP_SUMMARY"
           exit "${rc:-0}"
       - if: ${{ !cancelled() }}
@@ -211,6 +218,7 @@ jobs:
             out-*/plans/*/index.json
             out-*/build-*.log
             build-*.txt
+            cmd-failures.txt
             counts-*.json
             check.md
           retention-days: 14

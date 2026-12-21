@@ -288,6 +288,7 @@ class CorpusStepTest(unittest.TestCase):
             got = subprocess.run([bash, '--noprofile', '--norc', '-e', '-c', self.script()], cwd=tmp, env=env,
                                  capture_output=True, text=True, timeout=60)
             done = calls.read_text().splitlines() if calls.exists() else []
+            self.failures = (t / 'cmd-failures.txt').read_text().splitlines() if (t / 'cmd-failures.txt').exists() else []
             return got.returncode, done, got.stdout
 
     def test_a_failing_build_and_count_do_not_end_the_step(self):
@@ -296,11 +297,17 @@ class CorpusStepTest(unittest.TestCase):
         self.assertEqual(done, ['2026-11-18.0 --online --cache', '2026-11-18.0 counts --tree',
                                 '2026-12-16.0 --online --cache', '2026-12-16.0 counts --tree'])
         self.assertIn('::warning::the corpus build on 2026-12-16.0 exited 1', out)
+        self.assertEqual(self.failures, ['corpus build on 2026-11-18.0 exited 1', 'counts on 2026-11-18.0 exited 1',
+                                         'corpus build on 2026-12-16.0 exited 1', 'counts on 2026-12-16.0 exited 1'])
+        self.run_step('2026-12-16.0', build_rc=0, counts_rc=0)
+        self.assertEqual(self.failures, [])
 
     def test_the_loop_itself_fails_loudly(self):
         rc, done, out = self.run_step('2026-12-16.0; rm -rf /', build_rc=0, counts_rc=0)
         self.assertEqual((rc, done), (1, []))
-        self.assertIn('::error::bad release', out)
+        self.assertIn('::error::bad or empty release', out)
+        rc, done, out = self.run_step('2026-12-16.0', '', 'true', build_rc=0, counts_rc=0)       # (the served release empty)
+        self.assertEqual((rc, done), (1, []))
         rc, done, out = self.run_step('', build_rc=0, counts_rc=0)
         self.assertEqual((rc, done), (1, []))
 
