@@ -252,6 +252,59 @@ class CorpusTest(unittest.TestCase):
 
 
 
+class CorpusStepTest(unittest.TestCase):
+    """overture.yml's corpus step under GitHub's bash (-e): a failing build or count never ends it before every release
+    is built and counted (the next step judges); a bad release, or none, fails it."""
+    NAME = 'name: "The corpus on the served release and on the new one (fresh caches)"'
+
+    def script(self):
+        lines = (ROOT / '.github' / 'workflows' / 'overture.yml').read_text(encoding='utf-8').splitlines()
+        i = next(n for n, ln in enumerate(lines) if ln.strip().removeprefix('- ') == self.NAME)
+        j = next(n for n in range(i + 1, len(lines)) if lines[n].strip() == 'run: |')
+        body = []
+        for ln in lines[j + 1:]:
+            if ln.strip() and len(ln) - len(ln.lstrip()) <= len(lines[j]) - len(lines[j].lstrip()):
+                break
+            body.append(ln)
+        indent = min(len(ln) - len(ln.lstrip()) for ln in body if ln.strip())
+        return '\n'.join(ln[indent:] for ln in body) + '\n'
+
+    def run_step(self, new, old='', listed='false', build_rc=1, counts_rc=1):
+        import shutil
+        import subprocess
+        bash = shutil.which('bash')
+        if not bash:
+            self.skipTest('no bash')
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / 'bin').mkdir()
+            calls = t / 'calls.txt'
+            fake = t / 'bin' / 'python'
+            fake.write_text('#!/bin/sh\necho "$BNGE_OVERTURE_RELEASE $2 $3" >> "$CALLS"\n'
+                            f'case "$1" in *portcheck/build.py) exit {build_rc};; *) exit {counts_rc};; esac\n')
+            fake.chmod(0o755)
+            env = {'PATH': f"{t / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}", 'CALLS': str(calls),
+                   'RUNNER_TEMP': str(t), 'NEW': new, 'OLD': old, 'OLD_LISTED': listed}
+            got = subprocess.run([bash, '--noprofile', '--norc', '-e', '-c', self.script()], cwd=tmp, env=env,
+                                 capture_output=True, text=True, timeout=60)
+            done = calls.read_text().splitlines() if calls.exists() else []
+            return got.returncode, done, got.stdout
+
+    def test_a_failing_build_and_count_do_not_end_the_step(self):
+        rc, done, out = self.run_step('2026-12-16.0', '2026-11-18.0', 'true')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(done, ['2026-11-18.0 --online --cache', '2026-11-18.0 counts --tree',
+                                '2026-12-16.0 --online --cache', '2026-12-16.0 counts --tree'])
+        self.assertIn('::warning::the corpus build on 2026-12-16.0 exited 1', out)
+
+    def test_the_loop_itself_fails_loudly(self):
+        rc, done, out = self.run_step('2026-12-16.0; rm -rf /', build_rc=0, counts_rc=0)
+        self.assertEqual((rc, done), (1, []))
+        self.assertIn('::error::bad release', out)
+        rc, done, out = self.run_step('', build_rc=0, counts_rc=0)
+        self.assertEqual((rc, done), (1, []))
+
+
 class NewLayerTest(unittest.TestCase):
     def test_a_layer_without_a_baseline_is_listed_not_bounded(self):
         old = {"places": {"p": {"cells": ["14/1/1"], "layers": {"roads": 100}}}}
