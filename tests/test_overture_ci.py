@@ -302,6 +302,52 @@ class CorpusStepTest(unittest.TestCase):
         self.run_step('2026-12-16.0', build_rc=0, counts_rc=0)
         self.assertEqual(self.failures, [])
 
+    def test_a_clean_run_calls_each_command_once_and_exits_0(self):
+        rc, done, out = self.run_step('2026-12-16.0', build_rc=0, counts_rc=0)
+        self.assertEqual((rc, done), (0, ['2026-12-16.0 --online --cache', '2026-12-16.0 counts --tree']))
+        self.assertEqual(self.failures, [])
+        rc, done, out = self.run_step('2026-12-16.0', '2026-11-18.0', 'true', build_rc=0, counts_rc=0)
+        self.assertEqual((rc, len(done)), (0, 4))
+        self.assertEqual(self.failures, [])
+
+    def test_the_judge_fails_on_a_recorded_command_failure(self):
+        import shutil
+        import subprocess
+        bash = shutil.which('bash')
+        if not bash:
+            self.skipTest('no bash')
+        lines = (ROOT / '.github' / 'workflows' / 'overture.yml').read_text(encoding='utf-8').splitlines()
+        i = next(n for n, ln in enumerate(lines) if ln.strip().removeprefix('- ') == 'name: "Every place planned, no errors, counts within bounds"')
+        j = next(n for n in range(i + 1, len(lines)) if lines[n].strip() == 'run: |')
+        body = []
+        for ln in lines[j + 1:]:
+            if ln.strip() and len(ln) - len(ln.lstrip()) <= len(lines[j]) - len(lines[j].lstrip()):
+                break
+            body.append(ln)
+        ind = min(len(ln) - len(ln.lstrip()) for ln in body if ln.strip())
+        script = '\n'.join(ln[ind:] for ln in body) + '\n'
+        for failed, want in ((True, 1), (False, 0)):
+            with tempfile.TemporaryDirectory() as tmp:
+                t = Path(tmp)
+                (t / 'bin').mkdir()
+                fake = t / 'bin' / 'python3'
+                fake.write_text('#!/bin/sh\necho "judge ok"\nexit 0\n')      # (the python judge itself passes)
+                fake.chmod(0o755)
+                if failed:
+                    (t / 'cmd-failures.txt').write_text('corpus build on 2026-12-16.0 exited 1\n')
+                env = {'PATH': f"{t / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}", 'NEW': '2026-12-16.0',
+                       'OLD': '', 'OLD_LISTED': 'false', 'GITHUB_STEP_SUMMARY': str(t / 'sum.md')}
+                got = subprocess.run([bash, '--noprofile', '--norc', '-eo', 'pipefail', '-c', script], cwd=tmp, env=env,
+                                     capture_output=True, text=True, timeout=60)
+                self.assertEqual(got.returncode, want, got.stdout + got.stderr)
+                self.assertEqual('### Commands that failed' in got.stdout, failed)
+
+    def test_the_schema_step_runs_under_pipefail(self):
+        text = (ROOT / '.github' / 'workflows' / 'overture.yml').read_text(encoding='utf-8')
+        k = text.index('name: "Schema and listing')
+        step = text[k:text.index('      - name:', k + 10)]
+        self.assertIn('shell: bash', step)
+
     def test_the_loop_itself_fails_loudly(self):
         rc, done, out = self.run_step('2026-12-16.0; rm -rf /', build_rc=0, counts_rc=0)
         self.assertEqual((rc, done), (1, []))

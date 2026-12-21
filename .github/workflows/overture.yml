@@ -161,6 +161,7 @@ jobs:
       - name: "Schema and listing (the app's own overturepick.check_stac)"
         env:
           REL: ${{ needs.detect.outputs.release }}
+        shell: bash      # (-eo pipefail: a failing check is not hidden by the `| tee`)
         run: python data/tools/overture_appcode.py schema --tree code --release "$REL" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: "The corpus on the served release and on the new one (fresh caches)"
         env:
