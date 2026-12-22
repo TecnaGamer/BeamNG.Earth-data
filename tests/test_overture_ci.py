@@ -3,6 +3,7 @@ import gzip
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -250,6 +251,47 @@ class CorpusTest(unittest.TestCase):
             self.assertEqual(bad(layer, 1000, 1100), [], layer)
             self.assertEqual(bad(layer, 1000, 1101), [f'p {layer}: 1000 -> 1101 (+10.1 %; bounds -3 % / +10 %, '
                                                       'at least 25 features)'])
+
+    def test_the_accepted_growth_is_one_release_place_layer_and_count(self):
+        vienna, rel = 'vienna_s1_rautenweg', '2026-12-16.0'
+        self.assertEqual(ci.ACCEPT_GROWTH, {(rel, vienna, 'water'): 253})
+
+        def run(release, place=vienna, layer='water', b=253, a=201):
+            return ci.compare_counts([place], self.counts(place, **{layer: a}), self.counts(place, **{layer: b}),
+                                     release=release)
+        lines, problems = run(rel)
+        self.assertEqual(problems, [])
+        self.assertIn('accepted for 2026-12-16.0 only', lines[0])       # (said in the summary, never silent)
+        for other in (None, '', '2026-12-16.1', '2026-11-18.0', '2027-01-20.0'):
+            self.assertEqual(len(run(other)[1]), 1, other)
+        self.assertEqual(len(run(rel, b=254)[1]), 1)
+        self.assertEqual(len(run(rel, a=253, b=201)[1]), 1)             # (a drop)
+        self.assertEqual(len(run(rel, place='zermatt')[1]), 1)
+        self.assertEqual(len(run(rel, layer='land')[1]), 1)
+
+    def test_the_corpus_command_passes_its_release_to_the_accept(self):
+        vienna = 'vienna_s1_rautenweg'
+        for rel, want in (('2026-12-16.0', 0), ('2027-01-20.0', 1)):
+            with tempfile.TemporaryDirectory() as tmp:
+                t = Path(tmp)
+                (t / 'corpus.json').write_text(json.dumps({'places': {vienna: {}}}))
+                line = f'{vienna}: 2 cells asked, 12 cells planned (12 complete), 156 facts, 33 s\n'
+                for r, water in (('2026-11-18.0', 201), (rel, 253)):
+                    out = t / f'out-{r}'
+                    (out / 'plans' / vienna).mkdir(parents=True)
+                    (out / 'plans' / vienna / 'index.json').write_text(json.dumps({'versions': {'overture': r}}))
+                    (out / f'build-{vienna}.log').write_text(line)
+                    (t / f'build-{r}.txt').write_text(line)
+                    (t / f'counts-{r}.json').write_text(json.dumps(
+                        {'release': r, 'places': {vienna: {'cells': ['14/1/1'], 'layers': {'water': water},
+                                                           'errors': []}}}))
+                got = subprocess.run([sys.executable, str(ROOT / 'tools' / 'overture_ci.py'), 'corpus', '--corpus',
+                                      'corpus.json', '--release', rel, '--out', f'out-{rel}', '--log',
+                                      f'build-{rel}.txt', '--counts', f'counts-{rel}.json', '--old-release',
+                                      '2026-11-18.0', '--old-out', 'out-2026-11-18.0', '--old-log',
+                                      'build-2026-11-18.0.txt', '--old-counts', 'counts-2026-11-18.0.json'],
+                                     cwd=tmp, capture_output=True, text=True, timeout=60)
+                self.assertEqual(got.returncode, want, got.stdout + got.stderr)
 
     def test_corpus_run_needs_every_place_on_the_release(self):
         with tempfile.TemporaryDirectory() as tmp:

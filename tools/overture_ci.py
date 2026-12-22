@@ -73,6 +73,11 @@ MAX_GROW_PCT = 10.0
 # ... a layer with a growth limit of its own (drops: MAX_DROP_PCT, as every layer's). places: 2026-12-16.0 brought +9.66 %
 # places worldwide, Foursquare's mostly, unevenly spread: +23.0 % at Fells Point, +11.6 % at Phoenix
 LAYER_GROW_PCT = {"places": 30.0}
+# growth past the limit accepted once: {(the new release, place, layer): the most features}. It names one release, so it
+# says nothing about any other; a drop, or one feature more, still fails. Remove an entry once its release is served.
+# (Vienna water, 201 -> 253 in run 50937738345: the 52 added features are all small private swimming pools newly
+#  mapped in OpenStreetMap, 5 to 41 m2; listed 2026-12-21)
+ACCEPT_GROWTH = {("2026-12-16.0", "vienna_s1_rautenweg", "water"): 253}
 SLACK = 25
 SYNC_KEYS = ("bnwt", "cip")          # (cdn.json's keys the app reads only when their release is its Overture release)
 BUILD_RE = re.compile(r"[0-9a-f]{16}")
@@ -305,9 +310,9 @@ def corpus_run(names, release, out_dir, log_path, counts_path):
     return runs, counts, problems
 
 
-def compare_counts(names, old, new, max_drop=MAX_DROP_PCT, max_grow=MAX_GROW_PCT, slack=SLACK):
+def compare_counts(names, old, new, max_drop=MAX_DROP_PCT, max_grow=MAX_GROW_PCT, slack=SLACK, release=None):
     """([table lines], [problems]) of the layer counts old -> new per place. max_grow: every layer's but
-    LAYER_GROW_PCT's."""
+    LAYER_GROW_PCT's. release: new's release (ACCEPT_GROWTH; None: nothing accepted)."""
     lines, problems = [], []
     for name in names:
         po, pn = (old.get("places") or {}).get(name), (new.get("places") or {}).get(name)
@@ -330,7 +335,10 @@ def compare_counts(names, old, new, max_drop=MAX_DROP_PCT, max_grow=MAX_GROW_PCT
             pct = (b - a) / a * 100.0 if a else (0.0 if b == 0 else math.inf)
             grow = LAYER_GROW_PCT.get(layer, max_grow)
             bad = abs(b - a) > slack and (pct < -max_drop or pct > grow)
-            lines.append(f"| {name} | {layer} | {a} | {b} | {pct:+.1f} % |{' **out of bounds**' if bad else ''}")
+            note = " **out of bounds**" if bad else ""
+            if bad and b > a and b <= ACCEPT_GROWTH.get((release, name, layer), -1):
+                bad, note = False, f" **past +{grow:g} %, accepted for {release} only**"
+            lines.append(f"| {name} | {layer} | {a} | {b} | {pct:+.1f} % |{note}")
             if bad:
                 problems.append(f"{name} {layer}: {a} -> {b} ({pct:+.1f} %; bounds -{max_drop:g} % / "
                                 f"+{grow:g} %, at least {slack} features)")
@@ -355,7 +363,8 @@ def cmd_corpus(a):
             if name in runs and name in old_runs and runs[name]["planned"] < old_runs[name]["planned"]:
                 print(f"- (note) {name}: {old_runs[name]['planned']} -> {runs[name]['planned']} cells planned")
         if counts is not None and old_counts is not None:
-            lines, bad = compare_counts(names, old_counts, counts, a.max_drop_pct, a.max_grow_pct, a.slack)
+            lines, bad = compare_counts(names, old_counts, counts, a.max_drop_pct, a.max_grow_pct, a.slack,
+                                        release=a.release)
             problems += bad
             print(f"\n| place | layer | {a.old_release} | {a.release} | change |\n|---|---|---|---|---|")
             print("\n".join(lines))
