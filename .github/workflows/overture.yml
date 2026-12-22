@@ -179,10 +179,15 @@ jobs:
             [[ "$R" =~ $RE ]] || { echo "::error::bad or empty release '$R'"; exit 1; }
           done
           rm -f cmd-failures.txt
+          # (BNE_LIDAR_GAPS_WAIT: s a plan waits for a cell's lidar, server/roadz.py; its default is a player's 8 s, then
+          # the plan is made on the rule and marked short: manhattan_penn in run 50937738345. A complete plan never holds
+          # such an answer, so the wait changes which plans are complete, not what a complete one contains. A
+          # timed-out wait drops its process to 1 s ones: a source that hangs costs 15 min per US place and release, 2 h
+          # of the job's 3 for the 4 of them on both)
           for R in "${RS[@]}"; do
             echo "::group::corpus on $R"
             rc=0
-            BNGE_OVERTURE_RELEASE="$R" python code/tools/portcheck/build.py --online --cache "$RUNNER_TEMP/c-$R" \
+            BNGE_OVERTURE_RELEASE="$R" BNE_LIDAR_GAPS_WAIT=900 python code/tools/portcheck/build.py --online --cache "$RUNNER_TEMP/c-$R" \
               --out "out-$R" 2>&1 | tee "build-$R.txt" || rc=$?
             [ "$rc" = 0 ] || { echo "::warning::the corpus build on $R exited $rc (the next step judges)"; echo "corpus build on $R exited $rc" >> cmd-failures.txt; }
             rc=0

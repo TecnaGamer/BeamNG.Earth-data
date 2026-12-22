@@ -281,6 +281,7 @@ class CorpusStepTest(unittest.TestCase):
             calls = t / 'calls.txt'
             fake = t / 'bin' / 'python'
             fake.write_text('#!/bin/sh\necho "$BNGE_OVERTURE_RELEASE $2 $3" >> "$CALLS"\n'
+                            'echo "$BNGE_OVERTURE_RELEASE ${1##*/} ${BNE_LIDAR_GAPS_WAIT-unset}" >> "$CALLS.waits"\n'
                             f'case "$1" in *portcheck/build.py) exit {build_rc};; *) exit {counts_rc};; esac\n')
             fake.chmod(0o755)
             env = {'PATH': f"{t / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}", 'CALLS': str(calls),
@@ -288,6 +289,8 @@ class CorpusStepTest(unittest.TestCase):
             got = subprocess.run([bash, '--noprofile', '--norc', '-e', '-c', self.script()], cwd=tmp, env=env,
                                  capture_output=True, text=True, timeout=60)
             done = calls.read_text().splitlines() if calls.exists() else []
+            waits = t / 'calls.txt.waits'
+            self.waits = waits.read_text().splitlines() if waits.exists() else []
             self.failures = (t / 'cmd-failures.txt').read_text().splitlines() if (t / 'cmd-failures.txt').exists() else []
             return got.returncode, done, got.stdout
 
@@ -309,6 +312,11 @@ class CorpusStepTest(unittest.TestCase):
         rc, done, out = self.run_step('2026-12-16.0', '2026-11-18.0', 'true', build_rc=0, counts_rc=0)
         self.assertEqual((rc, len(done)), (0, 4))
         self.assertEqual(self.failures, [])
+
+    def test_the_build_waits_for_the_lidar_on_both_releases(self):
+        self.run_step('2026-12-16.0', '2026-11-18.0', 'true', build_rc=0, counts_rc=0)
+        self.assertEqual([w for w in self.waits if ' build.py ' in w],
+                         ['2026-11-18.0 build.py 900', '2026-12-16.0 build.py 900'])
 
     def test_the_judge_fails_on_a_recorded_command_failure(self):
         import shutil
