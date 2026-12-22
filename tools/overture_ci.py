@@ -70,6 +70,9 @@ UA = "BeamNG.Earth-data overture workflow"
 # +3.9 % places Vienna), and always by SLACK features (small layers: Stelvio's 0 building parts)
 MAX_DROP_PCT = 3.0
 MAX_GROW_PCT = 10.0
+# ... a layer with a growth limit of its own (drops: MAX_DROP_PCT, as every layer's). places: 2026-12-16.0 brought +9.66 %
+# places worldwide, Foursquare's mostly, unevenly spread: +23.0 % at Fells Point, +11.6 % at Phoenix
+LAYER_GROW_PCT = {"places": 30.0}
 SLACK = 25
 SYNC_KEYS = ("bnwt", "cip")          # (cdn.json's keys the app reads only when their release is its Overture release)
 BUILD_RE = re.compile(r"[0-9a-f]{16}")
@@ -303,7 +306,8 @@ def corpus_run(names, release, out_dir, log_path, counts_path):
 
 
 def compare_counts(names, old, new, max_drop=MAX_DROP_PCT, max_grow=MAX_GROW_PCT, slack=SLACK):
-    """([table lines], [problems]) of the layer counts old -> new per place."""
+    """([table lines], [problems]) of the layer counts old -> new per place. max_grow: every layer's but
+    LAYER_GROW_PCT's."""
     lines, problems = [], []
     for name in names:
         po, pn = (old.get("places") or {}).get(name), (new.get("places") or {}).get(name)
@@ -324,11 +328,12 @@ def compare_counts(names, old, new, max_drop=MAX_DROP_PCT, max_grow=MAX_GROW_PCT
                 continue
             a, b = int(po["layers"].get(layer, 0)), int(pn["layers"].get(layer, 0))
             pct = (b - a) / a * 100.0 if a else (0.0 if b == 0 else math.inf)
-            bad = abs(b - a) > slack and (pct < -max_drop or pct > max_grow)
+            grow = LAYER_GROW_PCT.get(layer, max_grow)
+            bad = abs(b - a) > slack and (pct < -max_drop or pct > grow)
             lines.append(f"| {name} | {layer} | {a} | {b} | {pct:+.1f} % |{' **out of bounds**' if bad else ''}")
             if bad:
                 problems.append(f"{name} {layer}: {a} -> {b} ({pct:+.1f} %; bounds -{max_drop:g} % / "
-                                f"+{max_grow:g} %, at least {slack} features)")
+                                f"+{grow:g} %, at least {slack} features)")
     return lines, problems
 
 
@@ -896,7 +901,8 @@ def main():
     p.add_argument("--old-log", default="")
     p.add_argument("--old-counts", default="")
     p.add_argument("--max-drop-pct", type=float, default=MAX_DROP_PCT)
-    p.add_argument("--max-grow-pct", type=float, default=MAX_GROW_PCT)
+    p.add_argument("--max-grow-pct", type=float, default=MAX_GROW_PCT,
+                   help="every layer's but those with a limit of their own (LAYER_GROW_PCT)")
     p.add_argument("--slack", type=int, default=SLACK)
     for name in ("check-stac", "check-places"):
         p = sub.add_parser(name)

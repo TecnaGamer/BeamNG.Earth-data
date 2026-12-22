@@ -231,6 +231,26 @@ class CorpusTest(unittest.TestCase):
         grow = {'places': {'p': {'cells': ['14/1/1'], 'layers': {'roads': 1200, 'building_parts': 3}}}}
         self.assertEqual(len(ci.compare_counts(['p'], old, grow)[1]), 1)
 
+    @staticmethod
+    def counts(place='p', **layers):
+        return {'places': {place: {'cells': ['14/1/1'], 'layers': layers}}}
+
+    def test_places_alone_may_grow_30_pct(self):
+        def bad(layer, a, b):
+            return ci.compare_counts(['p'], self.counts(**{layer: a}), self.counts(**{layer: b}))[1]
+        self.assertEqual(ci.MAX_GROW_PCT, 10.0)
+        self.assertEqual(bad('places', 17539, 21568), [])       # (fells_point, 2026-11-18.0 -> 2026-12-16.0)
+        self.assertEqual(bad('places', 3488, 3892), [])         # (phoenix_i10)
+        self.assertEqual(bad('places', 1000, 1300), [])
+        self.assertEqual(bad('places', 1000, 1301), ['p places: 1000 -> 1301 (+30.1 %; bounds -3 % / +30 %, '
+                                                     'at least 25 features)'])
+        self.assertEqual(len(bad('places', 1000, 960)), 1)      # (a drop: every layer's limit)
+        for layer in ('roads', 'connectors', 'buildings', 'building_parts', 'water', 'land_use', 'infrastructure',
+                      'land', 'bathymetry'):
+            self.assertEqual(bad(layer, 1000, 1100), [], layer)
+            self.assertEqual(bad(layer, 1000, 1101), [f'p {layer}: 1000 -> 1101 (+10.1 %; bounds -3 % / +10 %, '
+                                                      'at least 25 features)'])
+
     def test_corpus_run_needs_every_place_on_the_release(self):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
