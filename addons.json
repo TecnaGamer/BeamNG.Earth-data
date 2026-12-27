@@ -55,6 +55,23 @@
         "lan": true
       },
       "minEarth": "1.9.0"
+    },
+    {
+      "id": "beamng-fishing",
+      "name": "Rod Trip",
+      "author": "napalmigel",
+      "repo": "napalmigel/rod-trip",
+      "kind": "beamng-mod",
+      "summary": "Fishing in the real world's sea, lakes and rivers: get out of the car, cast, fight the fish, pack the catch in your boot and sell it at real shops. Contests and salmon runs within 200 km, and a few round the world.",
+      "licence": "GPL-3.0-only",
+      "asset": "^beamng_fishing\\.zip$",
+      "modFile": "beamng_fishing.zip",
+      "uiApps": [
+        "beamngFishingHud"
+      ],
+      "trust": "latest",
+      "reviewed": [],
+      "minEarth": "1.11.6-beta"
     }
   ]
 }
