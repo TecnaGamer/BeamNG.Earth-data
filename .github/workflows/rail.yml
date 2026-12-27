@@ -171,7 +171,9 @@ jobs:
       - name: Tools
         run: pip install "osmium==4.3.2"
       - name: Builder tests
-        run: python -m unittest discover -s tests -v
+        # (this builder's only: tests/ holds every tool's, and test_build_powerplants needs numpy, which this job does not
+        # install: the job failed there at each run from 2026-12-04 on, and routes/ went from the site)
+        run: python -m unittest discover -s tests -p test_route_relations.py -v
       - name: Build
         run: python tools/build_route_relation_index.py "${{ needs.planet.outputs.url }}" out/routes
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
