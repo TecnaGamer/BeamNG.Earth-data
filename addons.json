@@ -55,6 +55,38 @@
         "lan": true
       },
       "minEarth": "1.9.0"
+    },
+    {
+      "id": "realfuel",
+      "name": "RealFuel",
+      "author": "yungdmize",
+      "repo": "yungdmize/RealFuel",
+      "kind": "beamng-mod",
+      "summary": "Keeps your fuel level through resets and reloads, so you need to refuel.",
+      "licence": "MIT",
+      "note": "On as soon as it is installed: a reset no longer refills the tank, and a car you spawn later may start with the fuel it had before. Add the \"Real Fuel\" UI app to see your fuel, fill up or add an emergency 5 litres. Sends nothing online.",
+      "asset": "^realfuel\\.zip$",
+      "modFile": "realfuel.zip",
+      "uiApps": [
+        "RealFuel"
+      ],
+      "trust": "latest"
+    },
+    {
+      "id": "perfbox",
+      "name": "PerfBox",
+      "author": "DJ WESSTAG, MJKR (yungdmize)",
+      "repo": "yungdmize/PerfBox",
+      "kind": "beamng-mod",
+      "summary": "Measures acceleration, braking and similar performance figures for your car.",
+      "licence": "MIT",
+      "note": "Add the PerfBox UI app to use it. The \"All configs\" test takes control, respawns and moves your car, and may put it in the wrong place on Earth after a long drive. Results are saved in your settings folder. Sends nothing online.",
+      "asset": "^perfbox\\.zip$",
+      "modFile": "perfbox.zip",
+      "uiApps": [
+        "PerfBox"
+      ],
+      "trust": "latest"
     }
   ]
 }
