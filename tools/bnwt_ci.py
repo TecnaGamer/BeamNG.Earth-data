@@ -15,8 +15,10 @@ only: the jobs holding the R2 secrets run nothing else (and aws-cli).
         up to 512 MB whole) and starting with a PMTiles v3 header. Moves the accepted shards' files to STAGE/parts and
         STAGE/records (a shard is uploaded whole or not at all).
     bnwt_ci.py published DIR --release R --format F --listing L.txt
-        build_bnwt --assemble's output (index, manifest, attribution) checked before it is published: every part the
-        index names is in the bucket's listing with the manifest's size, ids in order, the release and format right.
+        build_bnwt --assemble's output (index, manifest, attribution, the places' licence texts: TEXTS) checked before
+        it is published: every part the index names is in the bucket's listing with the manifest's size, ids in order,
+        the release and format right, every side file the manifest names on hand. Places without the texts (a code_ref
+        from before them): a warning.
 """
 import argparse
 import hashlib
@@ -30,6 +32,9 @@ MAX_PART = 512 * 1000 * 1000 - 1         # (Cloudflare caches files up to 512 MB
 NAME_RE = r"(?:base|transportation|buildings|places)\.c\d+"
 PART_RE = re.compile(rf"({NAME_RE})\.s(\d+)-(\d{{4}})\.p(\d{{3}})\.pmtiles")
 REC_RE = re.compile(rf"_build/({NAME_RE})/(\d+)/(\d+)\.json")
+# The texts that go with Overture's places (BeamNG.Earth tools/build_bnwt.py PLACES_TEXTS): the licences' and Foursquare's
+# notice. Published under these names only
+TEXTS = ("Apache-2.0.txt", "CDLA-Permissive-2.0.txt", "Foursquare-OS-Places-NOTICE.txt")
 RELEASE_RE = re.compile(r"\d{4}-\d{2}-\d{2}\.\d+")
 # estimated runner-hours of an archive's planet build (2026-11-13: base ~190, transportation ~200, buildings ~70,
 # places ~50 on 4-vCPU runners): its share of the build jobs
@@ -166,9 +171,9 @@ def published(a):
     keys = strip_prefix(listing(a.listing), a.release, a.format)
     files = sorted(os.listdir(a.dir))
     for f in files:
-        if not re.fullmatch(rf"({NAME_RE})\.(index|manifest)\.json|ATTRIBUTION-overture-[a-z]+\.txt", f) or \
-                os.path.islink(os.path.join(a.dir, f)):
-            raise SystemExit(f"{f}: not an index, manifest or attribution file")
+        if not (f in TEXTS or re.fullmatch(rf"({NAME_RE})\.(index|manifest)\.json|ATTRIBUTION-overture-[a-z]+\.txt", f)) \
+                or os.path.islink(os.path.join(a.dir, f)):
+            raise SystemExit(f"{f}: not an index, manifest, attribution or licence file")
     for f in files:
         if not f.endswith(".index.json"):
             continue
@@ -181,6 +186,11 @@ def published(a):
             raise SystemExit(f"{f}: another build ({idx.get('release')}, format {idx.get('version')})")
         if [p["file"] for p in idx["parts"]] != [p["file"] for p in man["parts"]]:
             raise SystemExit(f"{f}: the index and the manifest name other parts")
+        lost = [n for n in man.get("files") or [] if n not in files]
+        if lost:
+            raise SystemExit(f"{f}: the manifest names {', '.join(map(str, lost))}: not here")
+        if idx["archive"] == "places" and not set(TEXTS) <= set(files):
+            print(f"::warning::{name}: published without the licence texts of the places (a code_ref from before them)")
         last = -1
         for p in man["parts"]:
             if not PART_RE.fullmatch(p["file"]) or not p["file"].startswith(name + "."):

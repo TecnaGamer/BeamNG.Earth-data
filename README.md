@@ -157,8 +157,9 @@ before anything goes to the bucket. Maryland's six-inch imagery and other state 
 BeamNG.Earth's own z14 input tiles (`server/bnwt.py`: per cell exactly what the server's Overture source gives, one
 range read for a block of cells): the archives `base` (water, land use, infrastructure), `transportation`, `buildings`
 (ODbL 1.0, `ATTRIBUTION-overture-odbl.txt`) and `places` (CDLA-Permissive-2.0 and its sources' licences,
-`ATTRIBUTION-overture-places.txt`), each `<name>.c<CONTENT>.index.json`, a manifest (sizes, SHA-256s) and its parts
-(PMTiles v3, at most 400 MB). Built monthly (the 26th, after Overture's release) by BeamNG.Earth's
+`ATTRIBUTION-overture-places.txt`, with `Apache-2.0.txt`, `CDLA-Permissive-2.0.txt` and
+`Foursquare-OS-Places-NOTICE.txt`, which go with the places), each `<name>.c<CONTENT>.index.json`, a manifest (sizes,
+SHA-256s) and its parts (PMTiles v3, at most 400 MB). Built monthly (the 26th, after Overture's release) by BeamNG.Earth's
 `tools/build_bnwt.py` at a pinned release tag or commit, in shard jobs without secrets; `tools/bnwt_ci.py` checks every
 part against its shard's record before upload, and an archive's index is written last, once all of its shards are up.
 The server reads them when `BNGE_BNWT_URL` is `https://tiles.tgforever.net`. Data © OpenStreetMap contributors,

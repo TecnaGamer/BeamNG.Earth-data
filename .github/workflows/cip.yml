@@ -4,7 +4,8 @@
 # OSM fuel / picnic rows) and the OurAirports snapshot, for the whole planet, on the tile host (Cloudflare R2
 # bnge-tiles behind tiles.tgforever.net) under cip<FORMAT>/<Overture release>/<build>/: cells.index.json (the build's
 # inputs, coverage, parts), the parts (PMTiles v3, <= 32 MB each: the CDN caches each whole), airports.csv.gz,
-# runways.csv.gz, ATTRIBUTION.txt; and cip<FORMAT>/<release>/latest.json -> the build players read (written LAST).
+# runways.csv.gz, ATTRIBUTION.txt and the licence texts that go with the places; and cip<FORMAT>/<release>/latest.json
+# -> the build players read (written LAST).
 # Players read it with BNE_V2_CIP=on (the default stays off until the user's go; then a cdn.json "cip" key).
 #
 # <build> is the hash of the build's inputs: the code-made part (formats, versions, the Overture release, the map
@@ -514,6 +515,10 @@ jobs:
             --world --scope "$SCOPE" --online --lidar "$LIDAR" --work work --assemble --from-shards "$SHARDS" --expect-build "$BUILD" --pins pins/pins.json \
             | tee -a "$GITHUB_STEP_SUMMARY"
           cp "$D/cells.index.json" "$D/ATTRIBUTION.txt" "$D"/airports.csv.gz "$D"/runways.csv.gz pub/
+          # (the texts that go with the places: a code_ref from before them writes none)
+          for f in Apache-2.0.txt CDLA-Permissive-2.0.txt Foursquare-OS-Places-NOTICE.txt; do
+            if [ -f "$D/$f" ]; then cp "$D/$f" pub/; fi
+          done
           cp "rec/cip$FORMAT/$RELEASE/latest.json" pub/
           cp rec/listing.txt .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
@@ -561,6 +566,11 @@ jobs:
           python3 tools/cip_ci.py omitted in/pub omitted --release "$RELEASE" --format "$FORMAT" --build "$BUILD" \
             --records recs --summary "$GITHUB_STEP_SUMMARY"
           aws s3 cp in/pub/ATTRIBUTION.txt "$P/$BUILD/ATTRIBUTION.txt" "${CP[@]}" --content-type "text/plain; charset=utf-8"
+          for f in Apache-2.0.txt CDLA-Permissive-2.0.txt Foursquare-OS-Places-NOTICE.txt; do
+            if [ -f "in/pub/$f" ]; then
+              aws s3 cp "in/pub/$f" "$P/$BUILD/$f" "${CP[@]}" --content-type "text/plain; charset=utf-8"
+            fi
+          done
           for f in airports.csv.gz runways.csv.gz; do
             aws s3 cp "in/pub/$f" "$P/$BUILD/$f" "${CP[@]}" --content-type application/octet-stream \
               --cache-control "public, max-age=31536000, immutable"
