@@ -74,6 +74,22 @@ https://www.openstreetmap.org/copyright.
 open at-grade crossings as `[lat, lon, kit]` (kit: `gate`, `flash` or `cross`), built by `tools/build_fra_shards.py`.
 Public domain (a work of the US government).
 
+## radio-fcc/: US radio stations (weekly)
+
+The licensed AM and FM stations of the US and its territories (call sign, frequency, class, city, power, antenna height
+over average terrain, transmitter site), for BeamNG.Earth's radio: `radio-fcc/<date>/<fm|am>_YY_XX.txt` per 10 degree tile
+(YY from latitude -90, XX from longitude -180), named with their sizes and SHA-256 in `radio-fcc/manifest.json`. The rows
+are those of the Federal Communications Commission's public [FM Query](https://www.fcc.gov/media/radio/fm-query) and
+[AM Query](https://www.fcc.gov/media/radio/am-query) (`list=4`), one per station on the air (AM: one per hours of
+operation), without the licensee's name. Permits, applications, backup transmitters and foreign stations are left out;
+`tools/build_fcc_radio.py` has the exact rules. Public domain (a work of the US government).
+
+Built by `.github/workflows/radio-fcc.yml` (off until the repository variable `RADIO_FCC` is `on`; by hand any time) and
+put on the site by the next run of `rail.yml`. 2026-12-27: 4,238 AM and 11,336 FM stations, 8,398 translators, 411
+boosters, 2,037 low power stations; 59 tiles, 4.7 MB. (The FCC counted 4,300 / 11,366 / 8,846 with boosters / 2,013 on
+2026-06-30.) What the lists do not hold: the antenna's height above ground is empty in every row, and most translators
+have a height over average terrain of 0, which means not given.
+
 ## lod2/: Germany's measured roofs (static, release "lod2-data")
 
 `lod2/<x>/<y>.npz` per zoom-10 tile: one record per building part from the German states' open LoD2 building models
