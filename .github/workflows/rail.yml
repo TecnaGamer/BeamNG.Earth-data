@@ -842,14 +842,9 @@ jobs:
             if [ -f "$src/$n/manifest.json" ]; then src="$src/$n"; fi
             if [ -f "$src/manifest.json" ]; then mkdir -p "site/$n" && cp -r "$src"/* "site/$n/"; fi
           done
-          # the radio's FCC station pack (radio-fcc.yml, its own weekly workflow): the newest artifact radio-fcc of this
-          # repo's main branch, checked again (optional: without one, or with one that does not pass, the rest publishes)
-          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=radio-fcc&per_page=20" -q '[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id)][0].workflow_run.id // empty' || true)
-          if [ -n "$id" ] && gh run download "$id" -R "$GITHUB_REPOSITORY" -n radio-fcc -D parts/radio-fcc \
-              && python3 -I tools/build_fcc_radio.py check parts/radio-fcc; then
-            cp -r parts/radio-fcc site/radio-fcc
-          else
-            echo "radio-fcc: not published this run"; fi
+          # the radio's FCC station pack (radio-fcc.yml, its own weekly workflow): the newest one that passes its check, of
+          # the last artifacts and the pack on Pages now (optional: without one the rest publishes)
+          bash tools/radio_fcc_site.sh || { rm -rf site/radio-fcc; echo "radio-fcc: not published this run"; }
           if [ -d parts/osmtags ]; then cp -r parts/osmtags/* site/; fi
           if [ -d parts/osmyears ]; then cp -r parts/osmyears/* site/; fi
           if [ -d parts/osmcolours ]; then cp -r parts/osmcolours/* site/; fi

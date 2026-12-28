@@ -1,0 +1,14 @@
+{"taken": "2026-12-27", "rows": {
+ "am_AL": 222, "am_AK": 61, "am_AZ": 125, "am_AR": 114, "am_CA": 473, "am_CO": 190, "am_CT": 75, "am_DE": 16, "am_DC": 14, "am_FL": 405,
+ "am_GA": 286, "am_HI": 39, "am_ID": 75, "am_IL": 211, "am_IN": 146, "am_IA": 149, "am_KS": 110, "am_KY": 205, "am_LA": 107, "am_ME": 66,
+ "am_MD": 87, "am_MA": 125, "am_MI": 270, "am_MN": 197, "am_MS": 104, "am_MO": 203, "am_MT": 88, "am_NE": 93, "am_NV": 58, "am_NH": 43,
+ "am_NJ": 77, "am_NM": 110, "am_NY": 290, "am_NC": 373, "am_ND": 56, "am_OH": 203, "am_OK": 110, "am_OR": 156, "am_PA": 286, "am_RI": 26,
+ "am_SC": 151, "am_SD": 69, "am_TN": 302, "am_TX": 506, "am_UT": 85, "am_VT": 27, "am_VA": 230, "am_WA": 211, "am_WV": 105, "am_WI": 203,
+ "am_WY": 52, "am_AS": 2, "am_GU": 7, "am_MP": 2, "am_PR": 128, "am_VI": 10,
+ "fm_AL": 717, "fm_AK": 477, "fm_AZ": 765, "fm_AR": 638, "fm_CA": 2592, "fm_CO": 933, "fm_CT": 241, "fm_DE": 75, "fm_DC": 53, "fm_FL": 1552,
+ "fm_GA": 969, "fm_HI": 301, "fm_ID": 475, "fm_IL": 1002, "fm_IN": 788, "fm_IA": 612, "fm_KS": 545, "fm_KY": 702, "fm_LA": 599, "fm_ME": 297,
+ "fm_MD": 306, "fm_MA": 417, "fm_MI": 997, "fm_MN": 816, "fm_MS": 521, "fm_MO": 815, "fm_MT": 548, "fm_NE": 462, "fm_NV": 407, "fm_NH": 224,
+ "fm_NJ": 318, "fm_NM": 620, "fm_NY": 1343, "fm_NC": 958, "fm_ND": 236, "fm_OH": 956, "fm_OK": 668, "fm_OR": 882, "fm_PA": 1224, "fm_RI": 79,
+ "fm_SC": 578, "fm_SD": 301, "fm_TN": 848, "fm_TX": 2685, "fm_UT": 568, "fm_VT": 194, "fm_VA": 780, "fm_WA": 864, "fm_WV": 396, "fm_WI": 834,
+ "fm_WY": 456, "fm_AS": 25, "fm_GU": 29, "fm_MP": 14, "fm_PR": 263, "fm_VI": 73
+}}

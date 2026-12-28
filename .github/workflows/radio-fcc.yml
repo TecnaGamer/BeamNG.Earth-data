@@ -5,7 +5,8 @@
 #            (~112 requests, ~12 min), the pack built twice and byte-compared, held against the reader's rules, handed
 #            over as the artifact radio-fcc
 # Nothing is published here: a Pages deployment replaces the whole site, so rail.yml's site job (Fridays) puts the newest
-# artifact radio-fcc of the main branch on the site, after checking it again. Without one the site has no radio-fcc/.
+# artifact radio-fcc of the main branch on the site, after checking it again, or keeps the pack that is there when no newer
+# one passes (tools/radio_fcc_site.sh).
 #
 # OFF until the repository variable RADIO_FCC is "on" (Settings, Secrets and variables, Actions, Variables): the
 # schedule then starts nothing. Runs by hand (workflow_dispatch) always work.
@@ -51,5 +52,5 @@ jobs:
         with:
           name: radio-fcc
           path: out/radio-fcc
-          retention-days: 21   # (> two weeks: the site job reuses the last good one when a week's build fails)
+          retention-days: 21   # (> two weeks: the site job tries the older ones too)
           if-no-files-found: error

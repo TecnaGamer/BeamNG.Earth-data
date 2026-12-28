@@ -81,14 +81,17 @@ over average terrain, transmitter site), for BeamNG.Earth's radio: `radio-fcc/<d
 (YY from latitude -90, XX from longitude -180), named with their sizes and SHA-256 in `radio-fcc/manifest.json`. The rows
 are those of the Federal Communications Commission's public [FM Query](https://www.fcc.gov/media/radio/fm-query) and
 [AM Query](https://www.fcc.gov/media/radio/am-query) (`list=4`), one per station on the air (AM: one per hours of
-operation), without the licensee's name. Permits, applications, backup transmitters and foreign stations are left out;
+operation), without the licensee's name. Permits, applications, backup and experimental synchronous transmitters and
+foreign stations are left out; a height over average terrain the FCC gives as 0 (not given) is empty;
 `tools/build_fcc_radio.py` has the exact rules. Public domain (a work of the US government).
 
 Built by `.github/workflows/radio-fcc.yml` (off until the repository variable `RADIO_FCC` is `on`; by hand any time) and
-put on the site by the next run of `rail.yml`. 2026-12-27: 4,238 AM and 11,336 FM stations, 8,398 translators, 411
+put on the site by the next run of `rail.yml`, which keeps the pack already on the site when no newer one passes its check.
+A build stops when any state's AM or FM list has under 85 % of the rows in `tools/fcc_radio_counts.json` (2026-12-27; when
+the lists really shrank, take it anew with `tools/build_fcc_radio.py counts`). 2026-12-27: 4,238 AM and 11,336 FM stations, 8,398 translators, 411
 boosters, 2,037 low power stations; 59 tiles, 4.7 MB. (The FCC counted 4,300 / 11,366 / 8,846 with boosters / 2,013 on
-2026-06-30.) What the lists do not hold: the antenna's height above ground is empty in every row, and most translators
-have a height over average terrain of 0, which means not given.
+2026-06-30.) What the lists do not hold: the antenna's height above ground is empty in every row, and 5,242 rows, most of
+them translators, have no height over average terrain.
 
 ## lod2/: Germany's measured roofs (static, release "lod2-data")
 

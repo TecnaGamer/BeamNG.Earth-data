@@ -1,11 +1,14 @@
 """tools/build_fcc_radio.py: which FCC rows go in the radio's station pack, the pack's bytes, its check, the fetch."""
 import contextlib
 import hashlib
+import http.client
 import io
 import json
 import os
 from pathlib import Path
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,6 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import build_fcc_radio as b  # noqa: E402
 
 BUILT = '2026-12-27'
+UNL, NIG, CRI = 'UNL |Unlimited', 'NIG |Nighttime', 'CRI |Critical Hours'
+REPO = Path(__file__).resolve().parents[1]
 
 
 def fm(call='WELH', mhz='88.1', service='FM', cls='A', status='LIC', city='PROVIDENCE', state='RI', country='US',
@@ -39,7 +44,9 @@ class Case(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.raw, self.out = os.path.join(self.tmp, 'raw'), os.path.join(self.tmp, 'out')
-        for p in (mock.patch.object(b, 'STATES', ['RI']), mock.patch.object(b, 'TERRITORIES', ['GU'])):
+        self.counts = {'fm_RI': 1, 'am_RI': 1, 'fm_GU': 0, 'am_GU': 0}
+        for p in (mock.patch.object(b, 'STATES', ['RI']), mock.patch.object(b, 'TERRITORIES', ['GU']),
+                  mock.patch.object(b, 'expected', lambda: self.counts)):
             p.start()
             self.addCleanup(p.stop)
 
@@ -86,6 +93,57 @@ class SelectTest(Case):
         self.answers(fm(), am(hours=night, kw='1.0') + am() + am(number='BL-19700101AA', kw='2.0') + am(number='BXL-20110321ADL', kw='3.0') + am(app='7', kw='2.5') + am(hours=night, status='STA', kw='0.2'))
         self.build()
         self.assertEqual([(r[6], r[14]) for r in self.rows('am_13_10')], [('Daytime', '5.0 kW'), ('Nighttime', '1.0 kW')])
+
+    def am_rows(self, *rows):
+        shutil.rmtree(self.out, True)
+        self.answers(fm(), ''.join(rows))
+        self.build()
+        return [(r[6], r[14], r[13]) for r in self.rows('am_13_10')]
+
+    def test_an_experimental_synchronous_transmitter_is_not_the_station(self):
+        # (KKOB 770: 50 kW in Albuquerque, 0.23 kW in Santa Fe; KCOH 1230 Houston: 1 kW, and 0.41 kW elsewhere)
+        def kkob(**k):
+            return am(call='KKOB', khz='770', facility='11251', **k)
+
+        def kcoh(**k):
+            return am(call='KCOH', khz='1230', facility='65309', hours=UNL, **k)
+
+        self.answers(fm(), kkob(hours=UNL, kw='0.23', number='BLEX-19871005AH', lat='N |35 |40 |56.0  ')
+                     + kkob(kw='50.0', number='BL-19851220AI') + kkob(hours=NIG, kw='50.0', number='BL-19851220AI')
+                     + kcoh(kw='0.41', number='BLEX-19870609AM') + kcoh(kw='1.0', number='BL-19840427AH'))
+        report = self.build()
+        self.assertEqual([(r[1], r[6], r[14], r[20]) for r in self.rows('am_13_10')],
+                         [('KKOB', 'Daytime', '50.0 kW', '41'), ('KKOB', 'Nighttime', '50.0 kW', '41'),
+                          ('KCOH', 'Unlimited', '1.0 kW', '41')])
+        self.assertEqual(report['dropped']['am'], {'auxiliary': 2})
+
+    def test_am_unlimited_never_beside_day_or_night(self):
+        old, new = 'BL-19940421AA', 'BL-20221223AAA'
+        # KIXR: a day and night filing after the unlimited one
+        self.assertEqual(self.am_rows(am(hours=UNL, kw='1.0', number=old), am(kw='2.0', number=new), am(hours=NIG, kw='3.0', number=new)),
+                         [('Daytime', '2.0 kW', new), ('Nighttime', '3.0 kW', new)])
+        # the other way round
+        self.assertEqual(self.am_rows(am(hours=UNL, kw='1.0', number=new), am(kw='2.0', number=old), am(hours=NIG, kw='3.0', number=old),
+                                      am(hours=CRI, kw='4.0', number=old)), [('Unlimited', '1.0 kW', new)])
+
+    def test_am_a_later_filing_of_one_of_the_hours_keeps_the_other(self):
+        old, new = 'BL-19940421AA', 'BL-20221223AAA'
+        self.assertEqual(self.am_rows(am(kw='1.0', number=old), am(hours=NIG, kw='0.5', number=old), am(kw='2.0', number=new)),
+                         [('Daytime', '2.0 kW', new), ('Nighttime', '0.5 kW', old)])
+        # the unlimited licence's other half stays, as a row of those hours
+        for number in (new, old):       # (WMCA: both in one filing)
+            self.assertEqual(self.am_rows(am(hours=UNL, kw='1.0', number=old), am(kw='2.0', number=number)),
+                             [('Daytime', '2.0 kW', number), ('Nighttime', '1.0 kW', old)])
+        self.assertEqual(self.rows('am_13_10')[1][5:7], ['NIG', 'Nighttime'])
+        self.assertEqual(self.am_rows(am(hours=UNL, kw='1.0', number=old), am(hours=NIG, kw='2.0', number=new)),
+                         [('Daytime', '1.0 kW', old), ('Nighttime', '2.0 kW', new)])
+
+    def test_fm_a_height_of_zero_is_not_given(self):
+        self.answers(fm(haat='0.0') + fm(call='W224DG', service='FX', facility='9', haat='0') + fm(call='WNEG', facility='10', haat='-12.0')
+                     + fm(call='WONE', facility='11').replace('|41.0    |41.0    |', '|0.0     |41.0    |'), am())
+        self.build()
+        self.assertEqual({r[1]: (r[16], r[17]) for r in self.rows('fm_13_10')},
+                         {'WELH': ('', ''), 'W224DG': ('', ''), 'WNEG': ('-12.0', '-12.0'), 'WONE': ('0.0', '41.0')})
 
 
 class PackTest(Case):
@@ -159,15 +217,153 @@ class PackTest(Case):
         with self.assertRaises(b.Refused):
             b.check(self.out)
 
+    def test_check_refuses_unlimited_beside_day_or_night(self):
+        for lat in ('N |41 |46 |28.4  ', 'N |39 |46 |28.4  '):      # (in one tile, in two)
+            for hours in ('DAY |Daytime', NIG):
+                with self.subTest(lat=lat, hours=hours):
+                    shutil.rmtree(self.out, True)
+                    self.answers(fm(), am(hours=UNL) + am(facility='7', hours=hours, lat=lat))
+                    self.build()
+                    b.check(self.out)
+                    self.edit_am(lambda t: t.replace('|7|', '|64843|'))
+                    with self.assertRaisesRegex(b.Refused, 'Unlimited'):
+                        b.check(self.out)
+
+    def edit_am(self, change):
+        path = Path(self.out, 'manifest.json')
+        m = json.loads(path.read_text())
+        for e in m['tiles']:
+            if e['tile'].startswith('am'):
+                p = Path(self.out, BUILT, e['tile'] + '.txt')
+                body = change(p.read_text()).encode()
+                p.write_bytes(body)
+                e.update(bytes=len(body), sha256=hashlib.sha256(body).hexdigest())
+        path.write_text(json.dumps(m))
+
+    def test_a_set_of_answers_with_a_short_one_is_refused(self):
+        row = ''.join(fm(call=f'WAA{c}', facility=str(i + 1)) for i, c in enumerate('ABCDEFGHIJKLMNOPQRST'))
+        self.counts.update(fm_RI=23, am_GU=2)
+        guam = am(state='GU')
+        self.answers(row, am(), am_gu=guam)
+        self.build()                                    # (20 of 23: 87 %; 1 of 2: one station less)
+        for answers, name in (((''.join(row.splitlines(True)[:18]), am(), '', guam), 'fm_RI'), ((row, am(), '', ''), 'am_GU')):
+            shutil.rmtree(self.out, True)
+            self.answers(*answers)
+            with self.assertRaisesRegex(b.Refused, name):
+                self.build()
+            self.assertFalse(os.path.exists(self.out))
+        del self.counts['am_GU']                        # (a query without a count)
+        with self.assertRaisesRegex(b.Refused, 'am_GU'):
+            self.build()
+
+
+class CountsTest(unittest.TestCase):
+    def test_every_query_has_its_count(self):
+        n = b.expected()
+        self.assertEqual(sorted(n), sorted(f'{band}_{state}' for band, state, _ in b.answers('')))
+        self.assertTrue(all(type(v) is int and v > 0 for v in n.values()))
+        self.assertEqual((sum(v for k, v in n.items() if k[0] == 'a'), sum(v for k, v in n.items() if k[0] == 'f')), (8134, 36038))
+
+
+class SiteTest(Case):
+    """tools/radio_fcc_site.sh, the site job's step, with a stand-in for gh and a folder for the live site."""
+    def setUp(self):
+        super().setUp()
+        self.answers(fm(), am())
+        self.arts, self.live, self.cwd = (Path(self.tmp, n) for n in ('arts', 'live', 'cwd'))
+        for p in (self.arts, self.live, self.cwd, Path(self.tmp, 'bin')):
+            p.mkdir()
+        gh = Path(self.tmp, 'bin', 'gh')
+        gh.write_text('''#!/usr/bin/env bash
+if [ "$1" = api ]; then cat "$ARTS/ids" || exit 1; exit 0; fi
+while [ $# -gt 0 ]; do case "$1" in download) id=$2; shift;; -D) to=$2; shift;; esac; shift; done
+[ -d "$ARTS/$id" ] || exit 1
+mkdir -p "$to" && cp -r "$ARTS/$id/." "$to/"
+''')
+        gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+
+    def pack(self, path, built, bad=False):
+        b.build(self.raw, str(path), built, least={})
+        if bad:
+            next(Path(path, built).glob('fm_*')).write_text('x')
+
+    def run_step(self, ids=None):
+        if ids is not None:
+            Path(self.arts, 'ids').write_text(''.join(f'{i}\n' for i in ids))
+        env = dict(os.environ, PATH=f"{self.tmp}/bin:{os.environ['PATH']}", ARTS=str(self.arts), GITHUB_REPOSITORY='o/r',
+                   RADIO_FCC_LIVE=self.live.as_uri() + '/radio-fcc')
+        p = subprocess.run(['bash', '-e', '-c', f'mkdir -p site; bash {REPO}/tools/radio_fcc_site.sh; echo the rest'], cwd=self.cwd, env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual((p.returncode, p.stdout.splitlines()[-1]), (0, 'the rest'), p.stderr)
+        site = self.cwd / 'site' / 'radio-fcc'
+        got = json.loads((site / 'manifest.json').read_text())['built'] if site.exists() else None
+        if got:
+            b.check(str(site))
+        shutil.rmtree(self.cwd / 'site')
+        return got
+
+    def test_the_newest_good_pack(self):
+        self.pack(self.arts / '3', '2026-12-25')
+        self.pack(self.arts / '2', '2026-12-18')
+        self.pack(self.live / 'radio-fcc', '2026-12-18')
+        self.assertEqual(self.run_step([3, 2]), '2026-12-25')
+
+    def test_the_live_pack_when_no_newer_one_passes(self):
+        self.pack(self.arts / '3', '2026-12-25', bad=True)
+        self.pack(self.arts / '2', '2026-12-11')
+        self.pack(self.live / 'radio-fcc', '2026-12-18')
+        for ids in ([3, 2], [3], [9], [], None):
+            with self.subTest(ids=ids):
+                if ids is None:
+                    Path(self.arts, 'ids').unlink()         # (the API does not answer)
+                self.assertEqual(self.run_step(ids), '2026-12-18')
+
+    def test_an_older_artifact_when_the_live_pack_fails(self):
+        self.pack(self.arts / '3', '2026-12-25', bad=True)
+        self.pack(self.arts / '2', '2026-12-11')
+        self.assertEqual(self.run_step([3, 2]), '2026-12-11')       # (nothing live)
+        self.pack(self.live / 'radio-fcc', '2026-12-18', bad=True)
+        self.assertEqual(self.run_step([3, 2]), '2026-12-11')
+
+    def test_nothing_rather_than_a_bad_pack(self):
+        self.pack(self.arts / '3', '2026-12-25', bad=True)
+        self.assertIsNone(self.run_step([3]))
+        self.pack(self.live / 'radio-fcc', '2026-12-18', bad=True)
+        self.assertIsNone(self.run_step([3]))
+
+    def test_the_live_manifest_names_no_other_file(self):
+        self.pack(self.live / 'radio-fcc', '2026-12-18')
+        path = self.live / 'radio-fcc' / 'manifest.json'
+        good = json.loads(path.read_text())
+        path.write_text(json.dumps(dict(good, data='https://tiles.example/x')))
+        b.live(self.out, self.live.as_uri() + '/radio-fcc')
+        self.assertNotIn('data', json.loads(Path(self.out, 'manifest.json').read_text()))   # (mirror_data.py names it again)
+        for m in (dict(good, built='../../x'), dict(good, tiles=[dict(good['tiles'][0], tile='../x')]), [], {}):
+            path.write_text(json.dumps(m))
+            with self.assertRaises(b.Refused):
+                b.live(os.path.join(self.tmp, 'bad'), self.live.as_uri() + '/radio-fcc')
+
+    def test_rail_yml_runs_the_step(self):
+        text = (REPO / '.github/workflows/rail.yml').read_text()
+        self.assertIn('bash tools/radio_fcc_site.sh ||', text)
+
+
+class Answer(io.BytesIO):
+    def __init__(self, body, headers=()):
+        super().__init__(body)
+        self.headers = dict(headers)
+
 
 class FetchTest(Case):
-    def run_fetch(self, get):
+    def run_fetch(self, get, length=lambda body: None):
         waits, urls = [], []
 
         class Opener:
             def open(self, req, timeout):
                 urls.append(req.full_url)
-                return contextlib.closing(io.BytesIO(get(req.full_url).encode()))
+                body = get(req.full_url)
+                n = length(body)
+                return Answer(body.encode(), {} if n is None else {'Content-Length': str(n)})
 
         with contextlib.redirect_stdout(io.StringIO()):
             b.fetch(self.raw, opener=Opener(), sleep=waits.append)
@@ -200,6 +396,35 @@ class FetchTest(Case):
         urls, waits = self.run_fetch(lambda url: first.pop() if first else
                                      '' if 'GU' in url else am() if '/amq' in url else fm())
         self.assertEqual((len(urls), waits[0]), (5, b.GAP * 4))
+
+    def test_an_answer_shorter_than_its_length_is_asked_again(self):
+        def get(url):
+            return '' if 'GU' in url else am() if '/amq' in url else fm() + fm(call='WTWO', facility='7')
+
+        short = [100]
+        urls, _ = self.run_fetch(get, lambda body: len(body) + (short.pop() if short else 0))
+        self.assertEqual(len(urls), 5)
+        shutil.rmtree(self.raw)
+        with self.assertRaises(b.Refused):
+            self.run_fetch(get, lambda body: len(body) + 100)
+        self.assertEqual(os.listdir(self.raw), [])
+
+    def test_too_few_rows_or_a_broken_connection_are_asked_again(self):
+        self.counts['fm_RI'] = 2
+        cut = [1]
+
+        def get(url):
+            if '/amq' in url:
+                return '' if 'GU' in url else am()
+            if cut and 'GU' not in url:
+                return fm() * cut.pop() if cut[0] == 0 else self.broken(cut)
+            return '' if 'GU' in url else fm() + fm(call='WTWO', facility='7')
+
+        self.assertEqual(len(self.run_fetch(get)[0]), 6)
+
+    def broken(self, cut):
+        cut[0] = 0
+        raise http.client.IncompleteRead(b'')
 
     def test_no_other_host(self):
         with self.assertRaises(b.Refused):
