@@ -215,3 +215,31 @@ few hours, with no release in between: treat a change here like a release. Only 
 whose files were checked first. A file that can't be read, or whose entries are all invalid, leaves players on the list
 bundled with their version; an empty `addons` list takes every add-on off. The format is in BeamNG.Earth's
 docs/ADDONS.md.
+
+## Regional CIP updates
+
+After the full CIP archives are published, run **Regional CIP updates** with
+the reviewed 40-character BeamNG.Earth commit containing the BCD1 reader and
+builder. Both release/build pairs are immutable. Supply each pair as two
+space-separated values and the inclusive z14 box as four integers. Start
+with a dry run. For example, a Baltimore trial uses the following inputs.
+
+| Input | Value |
+| --- | --- |
+| old | `2026-11-18.0 4bfd5eeae3886d66` |
+| new | `2026-12-16.0 201352aeb0de6437` |
+| box | `4696 6234 4716 6254` |
+| publish | false |
+
+The job builds up to 16,384 cells and validates the package in a separate
+job. Review package size, coverage and the proposed switch entry. Publishing
+requires a manual run on main with publish enabled. It uploads the parts to
+`cip1/<release>/<build>/delta1/<index SHA-256>/` and writes the index last.
+The existing R2 credentials are available only to the upload step.
+
+Verify the published index digest and sample range responses on the tile
+host. Enable by reviewing and applying that run's proposed `cip` object in
+`cdn.json`. Keep the full build online for ordinary and fallback reads.
+Remove `delta` from that object to stop advertising patches. Restore the
+previous `build` setting to return to the prior update policy. A dry run
+does not upload or activate a package.
