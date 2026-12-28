@@ -24,9 +24,10 @@ bnwt_ci.py's checks for the CIP layout: one archive "cells" per build, under cip
         release and format. --explicit 1 (the dispatch named the build): anything but resuming it is an error.
         Prints build=<id> and new=true|false (new: its pins.json and the pointer are uploaded by the caller).
     cip_ci.py published DIR --release R --format F --build B --listing L.txt
-        build_cip --assemble's output (cells.index.json, the airports snapshot, ATTRIBUTION.txt, latest.json) checked
-        before it is published: every part the index names is in the bucket's listing with its size, ids in order, the
-        release, format and build right, the airports files' SHA-256 as the index says.
+        build_cip --assemble's output (cells.index.json, the airports snapshot, ATTRIBUTION.txt, the places' licence
+        texts: TEXTS, latest.json) checked before it is published: every part the index names is in the bucket's listing
+        with its size, ids in order, the release, format and build right, the airports files' SHA-256 as the index says.
+        Places without the texts (a code_ref from before them): a warning.
     cip_ci.py hkoff --roadz-hk on|off ... --listing L.txt
         the guard (also with --static: the inputs alone, before anything is written; the pins job runs it twice and the
         upload job again on a fresh listing) of the one narrow exception (2026-12-20, shard 3293 of build 201352aeb0de6437: Hong Kong's road-height
@@ -54,6 +55,9 @@ NAME_RE = r"cells"
 BUILD_RE = re.compile(r"[0-9a-f]{16}")
 PART_RE = re.compile(rf"({NAME_RE})\.s(\d+)-(\d{{4}})\.p(\d{{3}})\.pmtiles")
 REC_RE = re.compile(rf"_build/({NAME_RE})/(\d+)/(\d+)\.json")
+# The texts that go with Overture's places (BeamNG.Earth tools/build_bnwt.py PLACES_TEXTS): the licences' and Foursquare's
+# notice. Published under these names only
+TEXTS = ("Apache-2.0.txt", "CDLA-Permissive-2.0.txt", "Foursquare-OS-Places-NOTICE.txt")
 RELEASE_RE = re.compile(r"\d{4}-\d{2}-\d{2}\.\d+")
 OMIT_RE = re.compile(r"_build/omitted/(\d+)/(\d+)\.json")
 
@@ -281,9 +285,9 @@ def published(a):
     keys = strip_prefix(listing(a.listing), a.release, a.format, a.build)
     files = sorted(os.listdir(a.dir))
     for f in files:
-        if f not in ("cells.index.json", "latest.json", "ATTRIBUTION.txt", "airports.csv.gz", "runways.csv.gz") or \
-                os.path.islink(os.path.join(a.dir, f)):
-            raise SystemExit(f"{f}: not an index, pointer, attribution or airports file")
+        if f not in ("cells.index.json", "latest.json", "ATTRIBUTION.txt", "airports.csv.gz", "runways.csv.gz", *TEXTS) \
+                or os.path.islink(os.path.join(a.dir, f)):
+            raise SystemExit(f"{f}: not an index, pointer, attribution, licence or airports file")
     with open(os.path.join(a.dir, "cells.index.json"), encoding="utf-8") as fh:
         idx = json.load(fh)
     with open(os.path.join(a.dir, "latest.json"), encoding="utf-8") as fh:
@@ -292,6 +296,8 @@ def published(a):
     if idx.get("release") != a.release or idx.get("version") != a.format or idx.get("build") != a.build \
             or idx.get("format") != "cip":
         raise SystemExit(f"cells.index.json: another build ({idx.get('release')}, {idx.get('build')})")
+    if "places" in (idx.get("layers") or ()) and not set(TEXTS) <= set(files):
+        print("::warning::published without all licence texts of the places (a code_ref from before them?)")
     last = -1
     for p in idx["parts"]:
         if not PART_RE.fullmatch(p["file"]):

@@ -307,6 +307,10 @@ jobs:
               --cache-dir cache --assemble --from-shards "$SHARDS" | tee -a "$GITHUB_STEP_SUMMARY"
             cp "$D/$n.index.json" "$D/$n.manifest.json" pub/
             cp "$D"/ATTRIBUTION-*.txt pub/
+            # (the texts that go with the places: a code_ref from before them writes none)
+            for f in Apache-2.0.txt CDLA-Permissive-2.0.txt Foursquare-OS-Places-NOTICE.txt; do
+              if [ -f "$D/$f" ]; then cp "$D/$f" pub/; fi
+            done
           done
           cp rec/listing.txt .
           ls -l pub
@@ -346,7 +350,8 @@ jobs:
             | tee -a "$GITHUB_STEP_SUMMARY"
           P="s3://$BUCKET/bnwt$FORMAT/$RELEASE"
           CP=(--endpoint-url "$R2" --only-show-errors)
-          for f in in/pub/ATTRIBUTION-*.txt; do
+          for f in in/pub/ATTRIBUTION-*.txt in/pub/Apache-2.0.txt in/pub/CDLA-Permissive-2.0.txt in/pub/Foursquare-OS-Places-NOTICE.txt; do
+            [ -f "$f" ] || continue          # (no places in this run, or a code_ref from before the texts)
             aws s3 cp "$f" "$P/$(basename "$f")" "${CP[@]}" --content-type "text/plain; charset=utf-8" --cache-control "public, max-age=86400"
           done
           for f in in/pub/*.manifest.json in/pub/*.index.json; do      # (the indexes last: a client reads an archive only through its index)
