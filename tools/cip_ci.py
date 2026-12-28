@@ -297,7 +297,7 @@ def published(a):
             or idx.get("format") != "cip":
         raise SystemExit(f"cells.index.json: another build ({idx.get('release')}, {idx.get('build')})")
     if "places" in (idx.get("layers") or ()) and not set(TEXTS) <= set(files):
-        print("::warning::published without the licence texts of the places (a code_ref from before them)")
+        print("::warning::published without all licence texts of the places (a code_ref from before them?)")
     last = -1
     for p in idx["parts"]:
         if not PART_RE.fullmatch(p["file"]):

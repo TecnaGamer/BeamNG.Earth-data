@@ -6,6 +6,8 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -100,14 +102,32 @@ class PublishedTest(unittest.TestCase):
 
 
 class WorkflowTest(unittest.TestCase):
+    def run_loop(self, job, src, there):
+        """The job's own shell loop over the texts, run with the files `there` in folder src (aws: a function that
+        copies): the names that arrive."""
+        loops = [m.group(0) for m in re.finditer(r'(?ms)^( +)for f in [^\n]*; do.*?^\1done$', job)
+                 if bnwt_ci.TEXTS[0] in m.group(0).split('\n')[0]]
+        self.assertEqual(len(loops), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            for d in (src, 'pub', 'up'):
+                os.makedirs(os.path.join(tmp, d))
+            for n in there:
+                Path(tmp, src, n).write_text(n)
+            script = ('set -euo pipefail\naws() { [ "$1 $2" = "s3 cp" ]; cp "$3" "$4"; }\n'
+                      'D=D P=up BUILD=. CP=(--only-show-errors)\n' + loops[0])
+            subprocess.run(['bash', '-c', script], cwd=tmp, check=True)
+            out = Path(tmp, 'pub' if src == 'D' else 'up')
+            return sorted(p.name for p in out.iterdir() if p.read_text() == p.name)
+
     def test_both_workflows_copy_and_upload_every_text(self):
         self.assertEqual(bnwt_ci.TEXTS, cip_ci.TEXTS)
         for w in ('bnwt', 'cip'):
             text = (REPO / '.github' / 'workflows' / f'{w}.yml').read_text(encoding='utf-8')
             assemble, publish = text.split('\n  assemble:\n')[1].split('\n  publish:\n')
-            for job in (assemble, publish):
-                for n in bnwt_ci.TEXTS:
-                    self.assertIn(n, job, w)
+            for kind, job, src in (('copied', assemble, 'D'), ('uploaded', publish, 'in/pub')):
+                for there in (bnwt_ci.TEXTS, ()):           # (none: a code_ref from before them)
+                    with self.subTest(w, kind=kind, there=there):
+                        self.assertEqual(self.run_loop(job, src, there), sorted(there))
             index = {'bnwt': 'for f in in/pub/*.manifest.json in/pub/*.index.json', 'cip': 'aws s3 cp in/pub/cells.index.json'}[w]
             self.assertLess(publish.index(bnwt_ci.TEXTS[-1]), publish.index(index), 'the texts are up before the index')
 

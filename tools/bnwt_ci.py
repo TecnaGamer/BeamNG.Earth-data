@@ -190,7 +190,7 @@ def published(a):
         if lost:
             raise SystemExit(f"{f}: the manifest names {', '.join(map(str, lost))}: not here")
         if idx["archive"] == "places" and not set(TEXTS) <= set(files):
-            print(f"::warning::{name}: published without the licence texts of the places (a code_ref from before them)")
+            print(f"::warning::{name}: published without all licence texts of the places (a code_ref from before them?)")
         last = -1
         for p in man["parts"]:
             if not PART_RE.fullmatch(p["file"]) or not p["file"].startswith(name + "."):
