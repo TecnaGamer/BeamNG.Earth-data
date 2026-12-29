@@ -39,8 +39,11 @@ on:
         description: 'shards / coarse: blank for all, else zoom-5 tiles "x,y ..."'
         default: ""
       jobs:
-        description: "build jobs in this run (<= 250; 20 at once, each up to ~5 h)"
+        description: "build jobs in this run (<= 250, each up to ~5 h)"
         default: "200"
+      parallel:
+        description: "build jobs at once (1-20; the account's other workflows share its runners)"
+        default: "12"
       workers:
         description: "pack processes per job (4 vCPUs, 16 GB; as many packs at once as fit the memory)"
         default: "4"
@@ -59,7 +62,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: tiles-s2c
+  # (a dry run uploads nothing: it need not wait for the build going on, nor hold one up)
+  group: tiles-s2c${{ github.event.inputs.dry_run == 'true' && '-dry' || '' }}
   cancel-in-progress: false
 
 env:
@@ -77,13 +81,14 @@ jobs:
           ONLY: ${{ github.event.inputs.only }}
           REGION: ${{ github.event.inputs.region }}
           JOBS: ${{ github.event.inputs.jobs }}
+          PARALLEL: ${{ github.event.inputs.parallel }}
           WORKERS: ${{ github.event.inputs.workers }}
           RELEASE: ${{ github.event.inputs.release }}
           PLAN: ${{ github.event.inputs.plan }}
         run: |
           [[ "$PLAN" =~ ^[A-Za-z0-9._-]{0,60}$ ]] || { echo "::error::bad plan"; exit 1; }
           [[ "$STAGE" =~ ^(shards|coarse|world|index|ingest)$ && "$ONLY" =~ ^[0-9,\ ]*$ && "$REGION" =~ ^[0-9,\ ]*$ \
-             && "$JOBS" =~ ^[0-9]{1,3}$ && "$WORKERS" =~ ^[1-8]$ && "$RELEASE" =~ ^[A-Za-z0-9._-]{1,60}$ ]] \
+             && "$JOBS" =~ ^[0-9]{1,3}$ && "$PARALLEL" =~ ^([1-9]|1[0-9]|20)$ && "$WORKERS" =~ ^[1-8]$ && "$RELEASE" =~ ^[A-Za-z0-9._-]{1,60}$ ]] \
             || { echo "::error::bad inputs"; exit 1; }
 
   listing:
@@ -169,7 +174,7 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.entries != '[]' && needs.plan.outputs.entries != '' }}
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: ${{ fromJson(github.event.inputs.parallel || '12') }}
       matrix:
         entry: ${{ fromJson(needs.plan.outputs.entries) }}
     permissions:
