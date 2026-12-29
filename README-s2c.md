@@ -112,6 +112,11 @@ three orbits overlap there, deserts need ~7 scenes a tile, the tropics up to 10 
 | GitHub runner-hours (4 vCPU, CPU-bound: ~17 min a shard-equivalent) | ~2,000-3,500, i.e. 4-7 days at 20 jobs at once (25-40 runs of 5 h) |
 | R2 | ~220 GB (zoom 14 ~100, 13 ~88, 12 ~26, 11 ~6, 10..3 ~2), ~1.5 M uploads |
 
+The dry run of 2026-12-29 (8 shards, 4 jobs, 4 workers a job, no upload) on GitHub's runners: all finished, at most 7.9 GB
+of 16 used. North of ~78 N a shard took 1,880-2,720 s (6 shards, up to 1,349 scenes), elsewhere 380-500 s (2; the trial's
+others with 2 workers 520-950 s). With 1,878 of the 19,174 shards up there that is ~3,600 runner-hours, 7-8 days at 20 jobs at
+once, a third of it for the far north. A rough figure: few shards measured.
+
 Home machines: they share one internet link (the PC alone measured 55-75 MB/s), so all of them together build at
 most ~10-12 shard-equivalents an hour (22.75 GB each), and need ~12 cores for it (3,550 CPU-s a shard): the PC's 3
 pack processes plus ~8 on the mini PC saturate the link; the Windows PC and the Deck add nothing while the link is
