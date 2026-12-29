@@ -59,7 +59,9 @@ turns it on (by hand, after the index is published):
    (`-f dry_run=true` first to see the build alone). Then look at a pack:
    `curl -s https://tiles.tgforever.net/s2c/v1/14/1083/724.bngp -o p.bngp` (or through BeamNG.Earth with
    `BNGE_S2C=on`).
-3. The planet: `-f stage=shards` (200 jobs a run, 20 at once; run it again until the plan says 0 left), then
+3. The planet: `-f stage=shards` (200 jobs a run, `-f parallel=12` at once, so that the account's other
+   workflows keep some of its runners: a run then takes ~4 days; run it again until the plan says 0 left. A home
+   upload, `-f stage=ingest`, waits for the run going on), then
    `-f stage=coarse`, `-f stage=world`, `-f stage=index`.
 4. Turn it on in `cdn.json` (by hand, last).
 
