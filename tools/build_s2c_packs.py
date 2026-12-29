@@ -447,6 +447,8 @@ class Cog:
 
 
 SCENE_THREADS = 4           # scenes decoded at once per pack (CPU: zlib, gathers)
+SCENES_AHEAD = 16           # scenes being read or decoded at once per pack
+SCENE_CHUNK = 1 << 19       # pixels resampled at once
 HEAD_THREADS = 16          # COG headers fetched at once
 MERGE_GAP = 1 << 16
 MERGE_MAX = 16 << 20
@@ -762,11 +764,11 @@ class TileGeo:
         self.R0, self.R1 = int(r0.min()), int(r0.max()) + 2
         self.C0, self.C1 = int(c0.min()), int(c0.max()) + 2
         self.w = tuple(w.astype(np.int32) for w in ((q - fc) * (q - fr), fc * (q - fr), (q - fc) * fr, fc * fr))
-        self.rr, self.cc = (r0 - self.R0).astype(np.intp), (c0 - self.C0).astype(np.intp)
+        self.rr, self.cc = (r0 - self.R0).astype(np.int32), (c0 - self.C0).astype(np.int32)
         su, sv = cu >> (QB + 1), ru >> (QB + 1)
         self.S0, self.S1 = int(sv.min()) - GROW_PX, int(sv.max()) + GROW_PX + 1
         self.T0, self.T1 = int(su.min()) - GROW_PX, int(su.max()) + GROW_PX + 1
-        self.sr, self.sc = sv - self.S0, su - self.T0
+        self.sr, self.sc = (sv - self.S0).astype(np.int32), (su - self.T0).astype(np.int32)
 
 
 BANDS = ("B04", "B03", "B02")
@@ -784,33 +786,46 @@ def start_scene(item_id, geo):
     return cs, hs
 
 
-def finish_scene(started, geo):
-    """(refl (n, 3) uint16 reflectance x 10^4, flags (n,) uint8: 0 clear, 1 snow, 2 masked, 3 no data)."""
+def finish_scene(started, geo, refl=None, flags=None):
+    """(refl (n, 3) uint16 reflectance x 10^4, flags (n,) uint8: 0 clear, 1 snow, 2 masked, 3 no data), written into
+    the arrays given (a stack's row). SCENE_CHUNK pixels at once: every step is a pixel's own, the pieces only bound
+    the temporaries."""
     n = geo.n
-    flags = np.full(n, 3, np.uint8)
-    refl = np.zeros((n, 3), np.uint16)
+    if refl is None:
+        refl, flags = np.empty((n, 3), np.uint16), np.empty(n, np.uint8)
     if started is None:
+        refl[:], flags[:] = 0, 3
         return refl, flags
     cs, hs = started
     q = 1 << QB
     ok = np.ones(n, bool)
-    rr, cc = geo.rr, geo.cc
-    w00, w01, w10, w11 = geo.w
     for bi in range(3):
-        win = cs[bi].finish(hs[bi]).astype(np.int32)       # (65535 x 4096 < 2^31: the sum fits)
-        a00, a01, a10, a11 = win[rr, cc], win[rr, cc + 1], win[rr + 1, cc], win[rr + 1, cc + 1]
-        ok &= (a00 > 0) & (a01 > 0) & (a10 > 0) & (a11 > 0)
-        v = (a00 * w00 + a01 * w01 + a10 * w10 + a11 * w11 + (q * q) // 2) >> (2 * QB)
-        refl[:, bi] = np.clip(v - OFFSET_DN, 0, 65000).astype(np.uint16)
+        win = cs[bi].finish(hs[bi])
+        hs[bi] = None                   # (its fetched bytes)
+        for a in range(0, n, SCENE_CHUNK):
+            p = slice(a, a + SCENE_CHUNK)
+            rr, cc = geo.rr[p].astype(np.intp), geo.cc[p].astype(np.intp)
+            w00, w01, w10, w11 = (w[p] for w in geo.w)
+            a00, a01 = win[rr, cc].astype(np.int32), win[rr, cc + 1].astype(np.int32)     # (65535 x 4096 < 2^31:
+            a10, a11 = win[rr + 1, cc].astype(np.int32), win[rr + 1, cc + 1].astype(np.int32)   # the sum fits)
+            ok[p] &= (a00 > 0) & (a01 > 0) & (a10 > 0) & (a11 > 0)
+            v = (a00 * w00 + a01 * w01 + a10 * w10 + a11 * w11 + (q * q) // 2) >> (2 * QB)
+            refl[p, bi] = np.clip(v - OFFSET_DN, 0, 65000).astype(np.uint16)
+        del win
     # SCL (20 m), nearest; the masked classes grown GROW_PX on its own grid (read with that margin)
     scl = cs[3].finish(hs[3])
+    hs[3] = None
     bad = grow(np.isin(scl, BAD), GROW_PX)
-    s = scl[geo.sr, geo.sc]
-    flags[:] = 0
-    flags[s == SNOW] = 1
-    flags[bad[geo.sr, geo.sc]] = 2
-    flags[(s == 0) | ~ok] = 3
-    refl[flags == 3] = 0
+    for a in range(0, n, SCENE_CHUNK):
+        p = slice(a, a + SCENE_CHUNK)
+        sr, sc = geo.sr[p].astype(np.intp), geo.sc[p].astype(np.intp)
+        c = scl[sr, sc]
+        f = np.zeros(c.size, np.uint8)
+        f[c == SNOW] = 1
+        f[bad[sr, sc]] = 2
+        f[(c == 0) | ~ok[p]] = 3
+        flags[p] = f
+        refl[p][f == 3] = 0
     return refl, flags
 
 
@@ -910,101 +925,127 @@ def composite(refl, flags, method=None):
     return out, valid
 
 
-def pack_stack(z, px, py, margin, tiles, workers=8, log=None):
-    """Per MGRS tile over pack (z, px, py) (+ margin pixels): see grid_stack."""
-    x, y = pack_grid(z, px, py, margin)
-    return grid_stack(x, y, tiles, log)
+def tile_part(x, y, code, t):
+    """MGRS tile code's part of the grid of pixel centres x (cols) / y (rows) (EPSG:3857, square pixels): (weight
+    (h, w) int64, inside (h, w) bool, ids, TileGeo), or None when its square holds no pixel."""
+    if not t["scenes"]:
+        return None
+    m = CODE_RE.fullmatch(code)
+    zone, south = int(m.group(1)), m.group(2) < "N"
+    E, N = _nodes_utm(x, y, zone, south)           # mm * NODE_PX^2
+    sc = NODE_PX * NODE_PX * 1000
+    ids = [s["id"] for s in t["scenes"]]
+    org = cog(ids[0], "B04").origin              # (the tile's corner as its COGs give it: 60 m grid)
+    if org is None:
+        return None
+    ulx, uly = int(round(org[0] * 1000)) * NODE_PX * NODE_PX, int(round(org[1] * 1000)) * NODE_PX * NODE_PX
+    du = E - ulx                                    # metres east of the tile's west edge, in sc units
+    dv = uly - N
+    del E, N
+    side = 109800 * sc
+    inside = (du >= 0) & (du < side) & (dv >= 0) & (dv < side)
+    if not inside.any():
+        return None
+    # fixed point position in the 10 m grid: du / (10 m) * 2^QB, rounded
+    unit = 10 * sc
+    cols_u = (du * (1 << QB) + unit // 2) // unit
+    rows_u = (dv * (1 << QB) + unit // 2) // unit
+    # keep a pixel only where all four bilinear taps fall in the tile (the half pixel round its edge: the neighbour)
+    q = 1 << QB
+    inside &= (cols_u >= q // 2) & (rows_u >= q // 2) & (cols_u < (10980 - 1) * q + q // 2) & \
+        (rows_u < (10980 - 1) * q + q // 2)
+    if not inside.any():
+        return None
+    # the blend weight: metres into the square from its nearest edge, / FEATHER_M, 0..1024
+    dmin = np.minimum(np.minimum(du, side - du), np.minimum(dv, side - dv))
+    del du, dv
+    wgt = np.clip((dmin * 1024) // int(FEATHER_M * sc), 0, 1024)
+    wgt = np.maximum(wgt, 1) * inside
+    return wgt, inside, ids, TileGeo(rows_u, cols_u, inside, org)
 
 
-def grid_stack(x, y, tiles, log=None):
-    """Per MGRS tile over the grid of pixel centres x (cols) / y (rows) (EPSG:3857, square pixels): (code, weight
-    (h, w) int64, looks: [(refl, flags)], inside (h, w) bool, ids) for each tile whose square holds a pixel.
-    tiles: {code: tile_scenes(...)}."""
+def tile_stack(ids, geo):
+    """The scenes' looks at the tile's pixels: refl (L, n, 3), flags (L, n). SCENES_AHEAD scenes' reads at most are
+    under way or wait for their turn to be decoded: a scene's fetched bytes are 5-20 MB, and a high-latitude tile has
+    over a hundred scenes."""
+    L = len(ids)
+    refl, flags = np.empty((L, geo.n, 3), np.uint16), np.empty((L, geo.n), np.uint8)
+    room = threading.Semaphore(SCENES_AHEAD)
+
+    def decode(i, started):
+        try:
+            finish_scene(started.result(), geo, refl[i], flags[i])
+        finally:
+            room.release()
+    with ThreadPoolExecutor(min(HEAD_THREADS, L)) as heads, ThreadPoolExecutor(min(SCENE_THREADS, L)) as ex:
+        futs = []
+        for i, sid in enumerate(ids):
+            room.acquire()
+            futs.append(ex.submit(decode, i, heads.submit(start_scene, sid, geo)))
+        for f in futs:
+            f.result()
+    return refl, flags
+
+
+def composite_tile(refl, flags, method=None):
+    """composite() over a tile's stack in pieces (pixel-local: they bound the looks x pixels temporaries)."""
+    L, n = flags.shape
+    step = max(1 << 14, COMPOSITE_CHUNK * 16 // max(16, L))
+    v, ok = np.empty((n, 3), np.uint16), np.empty(n, bool)
+    for a in range(0, n, step):
+        v[a:a + step], ok[a:a + step] = composite(refl[:, a:a + step], flags[:, a:a + step], method)
+    return v, ok
+
+
+def tiles_blend(x, y, tiles, method=None, log=None):
+    """The composites of the tiles ({code: tile_scenes(...)}) over the grid x / y, blended: (h, w, 3) uint16
+    reflectance and (h, w) valid; (None, None) when no tile holds a pixel. One tile's looks in memory at a time."""
     h, w = y.size, x.size
-    pending = []
+    acc = None
     for code in sorted(tiles):
-        t = tiles[code]
-        if not t["scenes"]:
+        part = tile_part(x, y, code, tiles[code])
+        if part is None:
             continue
-        m = CODE_RE.fullmatch(code)
-        zone, south = int(m.group(1)), m.group(2) < "N"
-        E, N = _nodes_utm(x, y, zone, south)           # mm * NODE_PX^2
-        sc = NODE_PX * NODE_PX * 1000
-        ids = [s["id"] for s in t["scenes"]]
-        org = cog(ids[0], "B04").origin              # (the tile's corner as its COGs give it: 60 m grid)
-        if org is None:
-            continue
-        ulx, uly = int(round(org[0] * 1000)) * NODE_PX * NODE_PX, int(round(org[1] * 1000)) * NODE_PX * NODE_PX
-        du = E - ulx                                    # metres east of the tile's west edge, in sc units
-        dv = uly - N
-        side = 109800 * sc
-        inside = (du >= 0) & (du < side) & (dv >= 0) & (dv < side)
-        if not inside.any():
-            continue
-        # fixed point position in the 10 m grid: du / (10 m) * 2^QB, rounded
-        unit = 10 * sc
-        cols_u = (du * (1 << QB) + unit // 2) // unit
-        rows_u = (dv * (1 << QB) + unit // 2) // unit
-        # keep a pixel only where all four bilinear taps fall in the tile (the half pixel round its edge: the neighbour)
-        q = 1 << QB
-        inside &= (cols_u >= q // 2) & (rows_u >= q // 2) & (cols_u < (10980 - 1) * q + q // 2) & \
-            (rows_u < (10980 - 1) * q + q // 2)
-        if not inside.any():
-            continue
-        # the blend weight: metres into the square from its nearest edge, / FEATHER_M, 0..1024
-        dmin = np.minimum(np.minimum(du, side - du), np.minimum(dv, side - dv))
-        wgt = np.clip((dmin * 1024) // int(FEATHER_M * sc), 0, 1024)
-        wgt = np.maximum(wgt, 1) * inside
-        pending.append((code, wgt, inside, ids, TileGeo(rows_u, cols_u, inside, org)))
-    # (the stacks' memory taken before any read: packs wait for room rather than run the machine out of memory)
-    _mem_take(sum(len(ids) * geo.n for _, _, _, ids, geo in pending) * STACK_BYTES_PX // (1 << 20))
-    for i, (code, wgt, inside, ids, geo) in enumerate(pending):
-        with ThreadPoolExecutor(min(HEAD_THREADS, len(ids))) as ex:     # (headers in parallel; reads submitted)
-            pending[i] = (code, wgt, inside, ids, geo, list(ex.map(lambda sid: start_scene(sid, geo), ids)))
-    # (every tile's reads in flight before the first is decoded)
-    out = []
-    for code, wgt, inside, ids, geo, started in pending:
-        # (one stack per tile, each scene decoded straight into its row, its fetched bytes dropped once decoded)
-        refl = np.empty((len(ids), geo.n, 3), np.uint16)
-        flags = np.empty((len(ids), geo.n), np.uint8)
-
-        def one(i):
-            refl[i], flags[i] = finish_scene(started[i], geo)
-            started[i] = None
-        with ThreadPoolExecutor(min(SCENE_THREADS, len(ids))) as ex:
-            list(ex.map(one, range(len(ids))))
-        out.append((code, wgt, (refl, flags), inside, ids))
+        wgt, inside, ids, geo = part
+        refl, flags = tile_stack(ids, geo)
+        del part, geo
+        v, ok = composite_tile(refl, flags, method)
+        del refl, flags
+        if acc is None:
+            acc = np.zeros((h * w, 3), np.int64), np.zeros(h * w, np.int64)
+        _add(acc, wgt, inside, v, ok)
         if log:
             log(f"  {code}: {len(ids)} scenes, {int(inside.sum())} px")
-    return out, (h, w)
+    return (None, None) if acc is None else _blended(acc, (h, w))
 
 
-def blend(stack, shape, method=None):
-    """The tiles' composites blended by their weights: (h, w, 3) uint16 reflectance and (h, w) valid."""
+def _add(acc, wgt, inside, v, ok):
+    idx = np.flatnonzero(inside)
+    wt = wgt.ravel()[idx] * ok
+    for b in range(3):
+        acc[0][idx, b] += v[:, b].astype(np.int64) * wt
+    acc[1][idx] += wt
+
+
+def _blended(acc, shape):
     h, w = shape
-    acc = np.zeros((h * w, 3), np.int64)
-    wsum = np.zeros(h * w, np.int64)
-    for code, wgt, looks, inside, ids in stack:
-        sel = inside.ravel()
-        if isinstance(looks, tuple):            # (grid_stack's: the stacked arrays)
-            refl, flags = looks
-        else:
-            refl = np.stack([lk[0] for lk in looks])
-            flags = np.stack([lk[1] for lk in looks])
-        n = flags.shape[1]
-        v = np.empty((n, 3), np.uint16)
-        ok = np.empty(n, bool)
-        for a in range(0, n, COMPOSITE_CHUNK):  # (pixel-local: chunks bound the looks x pixels temporaries)
-            v[a:a + COMPOSITE_CHUNK], ok[a:a + COMPOSITE_CHUNK] = composite(refl[:, a:a + COMPOSITE_CHUNK],
-                                                                            flags[:, a:a + COMPOSITE_CHUNK], method)
-        wt = wgt.ravel()[sel] * ok
-        idx = np.flatnonzero(sel)
-        acc[idx] += v.astype(np.int64) * wt[:, None]
-        wsum[idx] += wt
+    acc, wsum = acc
     valid = wsum > 0
     out = np.zeros((h * w, 3), np.uint16)
     out[valid] = ((acc[valid] + wsum[valid, None] // 2) // wsum[valid, None]).astype(np.uint16)
     return out.reshape(h, w, 3), valid.reshape(h, w)
+
+
+def blend(stack, shape, method=None):
+    """Tiles' looks [(code, weight, [(refl, flags)] or (stacked refl, flags), inside, ids)] composited and blended by
+    their weights: (h, w, 3) uint16 reflectance and (h, w) valid (the self-test's and the comparisons' way in)."""
+    h, w = shape
+    acc = np.zeros((h * w, 3), np.int64), np.zeros(h * w, np.int64)
+    for code, wgt, looks, inside, ids in stack:
+        if not isinstance(looks, tuple):
+            looks = np.stack([lk[0] for lk in looks]), np.stack([lk[1] for lk in looks])
+        _add(acc, wgt, inside, *composite_tile(*looks, method))
+    return _blended(acc, shape)
 
 
 _LUT = {}
@@ -1107,16 +1148,18 @@ SHARP_MARGIN = 5            # (the pack's pixels computed round it: CLARITY_R + 
 def photo_pack(z, px, py, tiles, workers=8, method=None, tone=None, sharpen=None, log=None):
     """Pack (z, px, py) from the scenes: (img (2048, 2048, 3) uint8, valid) or (None, None) when no tile holds it."""
     m = SHARP_MARGIN
+    x, y = pack_grid(z, px, py, m)
+    _mem_take(pack_mb(x, y, tiles))         # (before any read: packs wait for room, not run the machine out of memory)
     try:
-        stack, shape = pack_stack(z, px, py, m, tiles, workers, log)
-        if not stack:
+        refl, valid = tiles_blend(x, y, tiles, method, log)
+        if refl is None:
             return None, None
-        refl, valid = blend(stack, shape, method)
-        del stack
+        img = tone_map(refl, valid, tone, sharpen)
+        del refl
+        return img[m:-m, m:-m], valid[m:-m, m:-m]
     finally:
+        _mem_trim()
         _mem_give()
-    img = tone_map(refl, valid, tone, sharpen)
-    return img[m:-m, m:-m], valid[m:-m, m:-m]
 
 
 def pack_bytes(z, px, py, img, valid):
@@ -1177,27 +1220,62 @@ def _photo_job(args):
                                      "requests": STATS["requests"] - q0, "peak_mb": peak_mb()}
 
 
-# Memory admission across the worker processes. A pack holds its scenes' stacks (scenes x pixels x 7 bytes: uint16
-# reflectance x 3, a flag byte) from the reads to the blend; at high latitudes ~120 scenes a tile made 4-5 GB packs,
-# and four at once ran 16 GB runners out of memory (the runner killed: "received a shutdown signal"). A pack takes its
-# stacks' size from a budget shared by the processes before it reads and gives it back after the blend; a pack bigger
-# than the whole budget runs alone. This sets only how many packs run at once, never a pack's bytes.
-STACK_BYTES_PX = 9          # (7 bytes a look and pixel, and the fetched bytes and composite temporaries on top)
+# Memory admission across the worker processes. A pack's memory is its largest tile's stack (scenes x pixels x 7 bytes:
+# uint16 reflectance x 3, a flag byte; over a hundred scenes at high latitudes: 3-4 GB) and what every pack needs on top
+# (PACK_MB: positions, fetched bytes, decoded windows, the composite's temporaries, the process itself). It takes that
+# much from a budget shared by the processes before it reads and gives it back at its end, its freed memory handed back
+# to the system first; a pack bigger than the whole budget runs alone. (Until 2026-12-29 every tile's stack was kept to
+# the blend and only the stacks were counted: 9 GB processes, and runners killed at 16 GB: "received a shutdown
+# signal".) This sets only how many packs run at once, never a pack's bytes.
+STACK_BYTES_PX = 7
+PACK_MB = 800
 _MEM = None                 # (multiprocessing Condition, Value: MB taken by all processes, budget MB) from _worker_init
 _MEM_HELD = 0               # MB this process has taken
 
 
 def mem_budget_mb():
-    """MB the packs' stacks may take at once: 75 % of the memory available now less 1.5 GB (the shard's mosaics, the
-    processes themselves); None without /proc/meminfo (no admission)."""
+    """MB the packs may take at once: 85 % of the memory available now less 1 GB (the shard's mosaics in the main
+    process); None without /proc/meminfo (no admission)."""
     try:
         with open("/proc/meminfo") as fh:
             for ln in fh:
                 if ln.startswith("MemAvailable:"):
-                    return max(1, int(ln.split()[1]) // 1024 * 3 // 4 - 1536)
+                    return max(1, int(ln.split()[1]) // 1024 * 17 // 20 - 1024)
     except OSError:
         pass
     return None
+
+
+def pack_mb(x, y, tiles):
+    """About the MB a pack of grid x / y takes: its tiles' pixels counted on every NODE_PX-th one."""
+    gx, gy = np.broadcast_to(x[None, ::NODE_PX], (y[::NODE_PX].size, x[::NODE_PX].size)), \
+        np.broadcast_to(y[::NODE_PX, None], (y[::NODE_PX].size, x[::NODE_PX].size))
+    most = 0
+    for code, t in tiles.items():
+        if t["scenes"]:
+            m = CODE_RE.fullmatch(code)
+            E, N = merc_to_utm(gx, gy, int(m.group(1)), m.group(2) < "N")
+            ulx, uly = _tile_origin(code)
+            n = np.count_nonzero((E >= ulx) & (E < ulx + 109800) & (N <= uly) & (N > uly - 109800))
+            most = max(most, n * NODE_PX * NODE_PX * len(t["scenes"]))
+    return most * STACK_BYTES_PX // (1 << 20) + PACK_MB if most else 0
+
+
+def _malloc():
+    """glibc's allocator, or None (another system)."""
+    try:
+        import ctypes
+        c = ctypes.CDLL(None)
+        c.mallopt, c.malloc_trim        # noqa: B018
+        return c
+    except (OSError, AttributeError, TypeError, ImportError):
+        return None
+
+
+def _mem_trim():
+    c = _malloc()
+    if c is not None:
+        c.malloc_trim(0)
 
 
 def _mem_take(mb):
@@ -1226,6 +1304,9 @@ def _mem_give():
 def _worker_init(mem=None):
     global _MEM
     _MEM = mem
+    c = _malloc()
+    if c is not None:
+        c.mallopt(-3, 1 << 20)          # (M_MMAP_THRESHOLD: arrays of a MB and more go back to the system when freed)
     try:
         os.nice(5)
     except (OSError, AttributeError):     # (Windows: no os.nice; start the build with low priority there)
@@ -1470,7 +1551,7 @@ def selftest():
 
 
 def peak_mb():
-    """This process's peak resident memory (MB), or None (no resource module: Windows)."""
+    """This process's peak resident memory so far (MB), or None (no resource module: Windows)."""
     try:
         import resource
         return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
@@ -1587,7 +1668,7 @@ def main():
         ctx = mp.get_context("spawn")
         budget = mem_budget_mb()
         mem = None if budget is None else (ctx.Condition(), ctx.Value("q", 0, lock=False), budget)
-        print(f"{a.workers} pack processes, stack budget {budget} MB", flush=True)
+        print(f"{a.workers} pack processes, memory budget {budget} MB", flush=True)
         pool = ProcessPoolExecutor(a.workers, mp_context=ctx, initializer=_worker_init, initargs=(mem,))
     left = 0
     try:
