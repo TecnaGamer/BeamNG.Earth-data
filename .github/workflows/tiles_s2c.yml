@@ -42,7 +42,7 @@ on:
         description: "build jobs in this run (<= 250; 20 at once, each up to ~5 h)"
         default: "200"
       workers:
-        description: "pack processes per job (4 vCPUs, 16 GB)"
+        description: "pack processes per job (4 vCPUs, 16 GB; as many packs at once as fit the memory)"
         default: "4"
       release:
         description: 'ingest: the release tag holding s2c-home-*.tar'

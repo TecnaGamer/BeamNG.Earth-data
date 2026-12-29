@@ -92,7 +92,7 @@ scenes, three orbits over the western half), 3 pack processes at idle priority o
 | wall | 808 s (13.5 min) |
 | read from AWS us-west-2 | 22.75 GB (355 MB a zoom-14 pack, 1.97 MB/km²), 13,876 range requests, 28 MB/s on average |
 | CPU | ~3,550 s (55 s a zoom-14 pack on a contended core; 15-21 s wall for one pack alone) |
-| memory | <= 2.5 GB per pack process (4 per runner fit its 16 GB) |
+| memory | 0.9 GB per pack process at 14-21 scenes a tile, 3.4 GB at 108 (13/303/139, 80 N; 9.3 GB before 2026-12-29, when every tile's scenes were kept to the end: the runners lost in December's runs). The processes share a budget: as many packs at once as fit |
 | output | 56.7 MB: zoom 14 37.0 MB (64 packs, 0.58 MB each), 13 14.4 MB (16, 0.90 MB; the 2021 packs: 0.85 MB), 12 4.3 MB, 11 1.0 MB |
 
 The PC's link to us-west-2 (16-48 parallel range reads of whole COG blocks): 55-75 MB/s (450-600 Mbit/s), flat from 8
@@ -111,6 +111,11 @@ three orbits overlap there, deserts need ~7 scenes a tile, the tropics up to 10 
 | CPU | ~6,000-14,000 CPU-hours |
 | GitHub runner-hours (4 vCPU, CPU-bound: ~17 min a shard-equivalent) | ~2,000-3,500, i.e. 4-7 days at 20 jobs at once (25-40 runs of 5 h) |
 | R2 | ~220 GB (zoom 14 ~100, 13 ~88, 12 ~26, 11 ~6, 10..3 ~2), ~1.5 M uploads |
+
+The dry run of 2026-12-29 (8 shards, 4 jobs, 4 workers a job, no upload) on GitHub's runners: all finished, at most 7.9 GB
+of 16 used. North of ~78 N a shard took 1,880-2,720 s (6 shards, up to 1,349 scenes), elsewhere 380-500 s (2; the trial's
+others with 2 workers 520-950 s). With 1,878 of the 19,174 shards up there that is ~3,600 runner-hours, 7-8 days at 20 jobs at
+once, a third of it for the far north. A rough figure: few shards measured.
 
 Home machines: they share one internet link (the PC alone measured 55-75 MB/s), so all of them together build at
 most ~10-12 shard-equivalents an hour (22.75 GB each), and need ~12 cores for it (3,550 CPU-s a shard): the PC's 3
