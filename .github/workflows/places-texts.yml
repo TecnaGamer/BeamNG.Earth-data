@@ -1,0 +1,107 @@
+# The licence texts that go with Overture's places (Apache-2.0, CDLA-Permissive-2.0, Foursquare's notice), added by hand to
+# the one release that was published before bnwt.yml and cip.yml carried them (#14): Overture 2026-12-16.0, its CIP build
+# 201352aeb0de6437 and its BNWT archives. Six files, nothing else: no file is replaced or deleted, no index or latest.json
+# written. Later releases get the texts from their own publish step, so this workflow can go once it has run.
+#   dry_run:  (on by default) check and list what is missing, write nothing
+# Stops before any write when latest.json names another build, when a text is not the one whose SHA-256 is fixed here, or
+# when one of the six files is there with other contents. The upload itself is conditional too (If-None-Match: *).
+# Secrets (repo settings): R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY.
+name: places-texts
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "list what is missing, upload nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: places-texts
+  cancel-in-progress: false
+
+env:
+  BUCKET: bnge-tiles
+  PUBLIC: https://tiles.tgforever.net
+  CODE_REPO: TecnaGamer/BeamNG.Earth
+  CODE_SHA: 01c150d5acb69b95ecdd9e248e5a90f7766c90af
+  RELEASE: 2026-12-16.0
+  BUILD: 201352aeb0de6437
+
+jobs:
+  texts:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: The three texts, checked
+        run: |
+          set -euo pipefail
+          mkdir texts
+          cat > SHA256SUMS <<'EOF'
+          cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30  Apache-2.0.txt
+          e271993808fec50ab29350b39539cdec611a9103f827e0aa26d61da70e2d33f8  CDLA-Permissive-2.0.txt
+          ee3574efcba1e8d26be5a7143a31ff8d41c207694da6374d7c636bb4497a3865  Foursquare-OS-Places-NOTICE.txt
+          EOF
+          while read -r _ f; do
+            curl -fsS --retry 3 -o "texts/$f" "https://raw.githubusercontent.com/$CODE_REPO/$CODE_SHA/docs/licenses/$f"
+          done < SHA256SUMS
+          (cd texts && sha256sum --strict -c ../SHA256SUMS)
+      - name: Check, then add what is missing
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required     # (R2 refused aws-cli's default checksums: rail.yml)
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          say() { echo "$*" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          stop() { echo "::error::$*"; say "stopped, nothing written: $*"; exit 1; }
+          s3() { aws s3api "$@" --bucket "$BUCKET" --endpoint-url "$R2"; }
+          mkdir there
+          s3 get-object --key "cip1/$RELEASE/latest.json" there/latest.json > /dev/null
+          live=$(jq -r .build there/latest.json)
+          [ "$live" = "$BUILD" ] || stop "latest.json names build $live, not $BUILD"
+          say "latest.json names build $live"
+          # (all six looked at before the first write; a listing that fails ends the step, it is never taken as "missing")
+          keys=() missing=()
+          for d in "cip1/$RELEASE/$BUILD" "bnwt2/$RELEASE"; do
+            for t in texts/*.txt; do keys+=("$d/$(basename "$t")"); done
+          done
+          [ "${#keys[@]}" = 6 ] || stop "${#keys[@]} files, not six"
+          for k in "${keys[@]}"; do
+            s3 list-objects-v2 --prefix "$k" --output json > there/list.json
+            if jq -e --arg k "$k" 'any(.Contents[]?; .Key == $k)' there/list.json > /dev/null; then
+              s3 get-object --key "$k" there/file > /dev/null
+              cmp -s there/file "texts/$(basename "$k")" || stop "$k is there with other contents"
+              say "there already: $k"
+            else
+              missing+=("$k")
+              say "missing: $k"
+            fi
+          done
+          say "${#missing[@]} of ${#keys[@]} missing"
+          if [ "$DRY_RUN" != false ]; then say "dry run: nothing written"; exit 0; fi
+          for k in ${missing[@]+"${missing[@]}"}; do
+            s3 put-object --key "$k" --body "texts/$(basename "$k")" --if-none-match '*' \
+              --content-type "text/plain; charset=utf-8" --cache-control "public, max-age=86400" > /dev/null
+            say "added: $k"
+          done
+          # what players and mirrors get (a "not found" may stay in the CDN's cache for some minutes: asked again)
+          bad=0
+          for k in "${keys[@]}"; do
+            for i in $(seq 1 12); do
+              if curl -fsS -o there/public "$PUBLIC/$k" && cmp -s there/public "texts/$(basename "$k")"; then
+                say "public address has it: $k"; continue 2
+              fi
+              [ "$i" = 12 ] || sleep "${RETRY_S:-20}"
+            done
+            echo "::error::$PUBLIC/$k is not the text"; say "NOT the text at the public address: $k"; bad=1
+          done
+          exit "$bad"
