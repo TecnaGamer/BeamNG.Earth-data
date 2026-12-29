@@ -87,6 +87,142 @@
         "PerfBox"
       ],
       "trust": "latest"
+    },
+    {
+      "id": "beamng-earth-rally",
+      "name": "Earth Rally",
+      "author": "DeRamp",
+      "repo": "DeRamp/BeamNG.Earth.Rally",
+      "kind": "beamng-mod",
+      "summary": "Rally stages and full rallies on real roads, with timing, a co-driver, service stops and your own imported routes. An early alpha: things may break.",
+      "licence": "MIT (the bundled ARA event material belongs to its owners)",
+      "asset": "^earth_rally-.*\\.zip$",
+      "modFile": "beamng-earth-rally.zip",
+      "oldFiles": [
+        "earth_rally-1.11.3-alpha.zip",
+        "earth_rally-1.11.2-alpha.zip",
+        "earth_rally-1.11.1-alpha.zip",
+        "earth_rally-1.11.0-alpha.zip",
+        "earth_rally-1.10.4-alpha.zip",
+        "earth_rally-1.10.3-alpha.zip",
+        "earth_rally-1.10.2-alpha.zip",
+        "earth_rally-1.10.1-alpha.zip"
+      ],
+      "uiApps": [
+        "EarthRallyHud",
+        "EarthRallyResults"
+      ],
+      "minEarth": "1.10.0",
+      "note": "Alpha. Online leaderboards need a separate helper, which the mod offers to install and which then starts with BeamNG.Earth. With it and a name picked, your runs (stage, car, time and a position trace) go to the author's server. Usage statistics are only sent if you say yes. Off in BeamMP. A BeamNG.Earth update may break parts of it, and it may clash with other rally mods.",
+      "trust": "latest"
+    },
+    {
+      "id": "speed-limiter",
+      "name": "Speed Limiter",
+      "author": "Robin (RisenShadowGamer)",
+      "repo": "RisenShadowGamer/speed-limiter",
+      "kind": "beamng-mod",
+      "summary": "Holds your car at a speed you choose, or at the road's speed limit.",
+      "licence": "MIT",
+      "asset": "^speed_limiter\\.zip$",
+      "modFile": "speed-limiter.zip",
+      "oldFiles": [
+        "speed_limiter.zip"
+      ],
+      "uiApps": [
+        "Speedlimiter"
+      ],
+      "note": "Off until you turn it on in the Speedlimiter UI app. It may conflict with cruise control or another limiter. AUTO mode uses the game's road data, so the limit may differ from the one Earth shows. Sends nothing online.",
+      "trust": "latest"
+    },
+    {
+      "id": "jammer",
+      "name": "JAMMER",
+      "author": "SwimmingRemy",
+      "repo": "SwimmingRemy/JAMMER",
+      "kind": "beamng-mod",
+      "summary": "A pretend jammer that hides your speeding from cameras and police traffic.",
+      "licence": "MIT",
+      "asset": "^JAMMER\\.zip$",
+      "modFile": "jammer.zip",
+      "uiApps": [
+        "JAMMER"
+      ],
+      "note": "Off until you arm it in the JAMMER UI app. It changes Earth's speed cameras while loaded, so an Earth update may stop it working. If you installed JAMMER.zip by hand before, remove that file first. Sends nothing online.",
+      "trust": "latest"
+    },
+    {
+      "id": "earth-custom-time-trials",
+      "name": "Time Trials for BeamNG.Earth",
+      "author": "WillTheConker / logicbox",
+      "repo": "logicbox/earth-custom-time-trials",
+      "kind": "beamng-mod",
+      "summary": "Make your own time trial routes anywhere on Earth and race against your best times.",
+      "licence": "Source-available, personal non-commercial use",
+      "asset": "^earth-custom-time-trials\\.zip$",
+      "modFile": "earth-custom-time-trials.zip",
+      "note": "Add the \"Time Trials for BeamNG.Earth\" UI app to use it. During a run it may place barriers around you, set your GPS and change the camera. Restarting with the saved vehicle replaces your current car. Routes are shared as files; it sends nothing online.",
+      "trust": "latest"
+    },
+    {
+      "id": "beamguessr",
+      "name": "BeamGuessr",
+      "author": "MeatMystery",
+      "repo": "MeatMystery/BeamGuessr",
+      "kind": "beamng-mod",
+      "summary": "A guessing game: you are dropped somewhere on Earth and work out where you are.",
+      "licence": "AGPL-3.0 (road data ODbL)",
+      "asset": "^beamguessr(-[0-9.]+)?\\.zip$",
+      "modFile": "beamguessr.zip",
+      "oldFiles": [
+        "beamguessr-0.2.39.zip",
+        "beamguessr-0.2.29.zip",
+        "beamguessr-0.2.26.zip"
+      ],
+      "uiApps": [
+        "BeamGuessr"
+      ],
+      "note": "Experimental: an Earth update may stop it working. Opening it may take a moment and use extra memory. It uses the Home key to return to the start, and blocks some resets and cameras during a game. Not for BeamMP. Map tiles come through Earth; it sends nothing of its own online.",
+      "trust": "latest"
+    },
+    {
+      "id": "rally-raid-earth",
+      "name": "rally.raid Earth",
+      "author": "wyans",
+      "repo": "wyans-r/rally.raid-earth",
+      "kind": "beamng-mod",
+      "summary": "Rally raid stages on Earth with a rally computer, roadbook, repairs and a stage planner.",
+      "licence": "MIT",
+      "asset": "^rallyraid_earth\\.zip$",
+      "modFile": "rally-raid-earth.zip",
+      "oldFiles": [
+        "rallyraid_earth.zip"
+      ],
+      "note": "Add the rally.raid Earth GPS, Roadbook and Planner UI apps to use it. During a stage the normal reset keys are blocked; unload the stage to get them back. Making a roadbook in the Planner sends the route's coordinates to public map servers (OpenStreetMap, terrain and routing services). Nothing else is sent online.",
+      "trust": "latest"
+    },
+    {
+      "id": "beamng-flight",
+      "name": "BeamNG.Flight",
+      "author": "dark-swordsman",
+      "repo": "dark-swordsman/BeamNG.Flight",
+      "kind": "beamng-mod",
+      "summary": "Flight instruments, moving map, flight plans, autopilot and airport lights for flying planes in BeamNG.",
+      "licence": "MIT",
+      "asset": "^beamng-flight\\.zip$",
+      "modFile": "beamng-flight.zip",
+      "uiApps": [
+        "BeamNGFlight"
+      ],
+      "minEarth": "1.11.0",
+      "note": "Needs a separate plane mod. The first start switches your screen to a BeamNG.Flight app layout; your old layout is kept and you can switch back in the game's UI Apps. Adds several Alt+key shortcuts. Not for real navigation.",
+      "trust": "reviewed",
+      "reviewed": [
+        {
+          "tag": "v0.2.0",
+          "sha256": "14de0cf644c69e0586e5c63bd71459b9fa7d2c2162ba6079e17fc160af76dc5e"
+        }
+      ]
     }
   ]
 }
