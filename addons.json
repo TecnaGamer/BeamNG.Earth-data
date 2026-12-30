@@ -223,6 +223,44 @@
           "sha256": "14de0cf644c69e0586e5c63bd71459b9fa7d2c2162ba6079e17fc160af76dc5e"
         }
       ]
+    },
+    {
+      "id": "beamng-earth-traffic",
+      "name": "Real Highway Traffic",
+      "author": "DeRamp",
+      "repo": "DeRamp/beamng-earth-traffic",
+      "kind": "beamng-mod",
+      "summary": "Fills highways with traffic based on real road and traffic counts where they exist, and an estimate elsewhere. Coverage and realism vary by area.",
+      "licence": "No licence given by the author (road data: OpenStreetMap, ODbL)",
+      "asset": "^hwTraffic\\.zip$",
+      "modFile": "beamng-earth-traffic.zip",
+      "oldFiles": [
+        "hwTraffic.zip"
+      ],
+      "uiApps": [
+        "hwTrafficOnOff",
+        "hwTrafficReportBug"
+      ],
+      "minEarth": "1.10.0",
+      "note": "Takes over highway traffic and may lower FPS. The traffic works on its own; it also offers an optional program, the Traffic helper, for bug reports and stats. We suggest leaving that out until its author has updated it. If installed, it starts with BeamNG.Earth each time. Without it, sending a bug report opens GitHub in your browser with recent log lines filled in, even with logs unticked: check the text before you submit. An Earth update may break parts of it.",
+      "trust": "latest"
+    },
+    {
+      "id": "earth-raid",
+      "name": "Earth.Raid",
+      "author": "RamiS",
+      "repo": "Earth-Raid/Earth.Raid",
+      "kind": "beamng-mod",
+      "summary": "Real rallies on their real roads: stages, start clock, co-driver, service parks, snow stages and your own imported routes. Things may break.",
+      "licence": "MIT (the co-driver voice, event logos and some assets have their own terms)",
+      "asset": "^earth_raid\\.zip$",
+      "modFile": "earth-raid.zip",
+      "oldFiles": [
+        "earth_raid.zip"
+      ],
+      "minEarth": "1.11.0",
+      "note": "Turns some other mods you have downloaded back on at each start (Racing Line, Hands on the Wheel, EnvyFFB, Realistic Headlights, Smoke Dust FX, its voice packs); you can switch that off in its settings. Online is off by default and needs a separate helper; we suggest leaving that out until its author has updated it. With Online on and connected, Ctrl+I sends a bug report at once (map position, mod list, settings, part of the game log), and with a nickname your runs are sent with a position trace. May clash with other rally mods, and an Earth update may break parts of it.",
+      "trust": "latest"
     }
   ]
 }
