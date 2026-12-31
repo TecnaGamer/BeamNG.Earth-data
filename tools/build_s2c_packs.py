@@ -14,7 +14,8 @@ Method (each step deterministic: same inputs, same bytes on any machine; see "De
      tile at a swath edge) and ranked by the item's own whole-tile metadata only (no pixels): clear = 1 - (cloud +
      cloud shadow) %, rank = clear - snow/ice % (ties: date, id). Per orbit, scenes are added in rank order until the
      clear shares sum to TARGET_CLEAR (expected clear looks per pixel) or MAX_PER_ORBIT; at least MIN_PER_ORBIT when
-     that many exist. Items under MIN_ITEM_CLEAR or MIN_ITEM_DATA (the orbit's sliver) are never taken.
+     that many exist. Items under MIN_ITEM_CLEAR or MIN_ITEM_DATA (the orbit's sliver) are never taken, nor items
+     whose files are gone from the bucket (scene_there: the index still lists some): the next in rank order is.
   2. Season (SEASONS, by the tile's latitude band, the hemisphere's summer): stages tried in order, the next stage's
      scenes appended only while an orbit is short of TARGET_CLEAR:
         |lat| >= 50 (bands U..X / C..E): Jun-Aug 2025 (Dec 2024-Feb 2025 south), then May-Sep, then all 2025, then
@@ -66,8 +67,8 @@ Determinism: no GDAL. The COGs are read by this file (TIFF tile tables, zlib, pr
 -> UTM mapping uses only + - * / and sqrt (IEEE-754 exact on every CPU) with this file's own exp / log / sin / cos /
 atan (polynomials with fixed range reduction, ~1e-15), on a node grid every NODE_PX pixels; source positions are
 fixed point (1/64 pixel) from there on; bilinear, quantiles, blend, tone (a table made by the same functions) and
-sharpening are integer arithmetic. Scenes are chosen from STAC metadata alone, in a fixed order; threads and processes
-only change when a pack is made, never its pixels. Only Pillow's WebP encoder (libwebp) is outside: the pinned Pillow
+sharpening are integer arithmetic. Scenes are chosen from STAC metadata, those whose files are there, in a fixed order;
+threads and processes only change when a pack is made, never its pixels. Only Pillow's WebP encoder (libwebp) is outside: the pinned Pillow
 (PILLOW_PIN; the record names the version, the checker refuses another) and --selftest's SHA-256 (a synthetic pack
 through the whole pixel pipeline, no network) checked on a machine before it builds shards.
 """
@@ -619,9 +620,17 @@ def _meta(f):
             "baseline": p.get("s2:processing_baseline") or "", "epsg": int(p.get("proj:epsg") or 0)}
 
 
+def scene_there(item_id):
+    """Whether the bucket has every file of the scene that the builder reads (the index lists scenes whose files are
+    gone: S2B_T58UFF_20250831T235614_L2A, 2026-12-31). A file that cannot be asked for raises, as any read does."""
+    return all(b is not None for b in fetch_pool().map(
+        lambda a: get_range(DATA_HOST, asset_path(item_id, a), 0, 1), BANDS + ("SCL",)))
+
+
 def tile_scenes(code, cache=None):
     """The scenes of MGRS tile code (grid code "MGRS-32TNS"): {"epsg", "ulx", "uly", "scenes": [{id, orbit, clear}...]}
-    in the order they are composited, and the stages used; deterministic from the STAC metadata (see the docstring)."""
+    in the order they are composited, and the stages used; deterministic from the STAC metadata and which scenes'
+    files are there (see the docstring)."""
     got = _cache_get(cache, "scenes_" + code)
     if got is not None:
         return got
@@ -655,6 +664,9 @@ def tile_scenes(code, cache=None):
             for mt in lst:
                 if (hv >= TARGET_CLEAR and len(ch) >= MIN_PER_ORBIT) or len(ch) >= MAX_PER_ORBIT:
                     break
+                if not scene_there(mt["id"]):
+                    print(f"{code}: {mt['id']} has no files (left out)", flush=True)
+                    continue
                 ch.append(mt)
                 hv += mt["clear"]
             have[o] = hv
@@ -1670,7 +1682,7 @@ def main():
         mem = None if budget is None else (ctx.Condition(), ctx.Value("q", 0, lock=False), budget)
         print(f"{a.workers} pack processes, memory budget {budget} MB", flush=True)
         pool = ProcessPoolExecutor(a.workers, mp_context=ctx, initializer=_worker_init, initargs=(mem,))
-    left = 0
+    left, failed = 0, []
     try:
         for x8, y8 in todo:
             rel = record_rel(x8, y8)
@@ -1680,11 +1692,18 @@ def main():
             if a.deadline and time.time() > a.deadline:
                 left += 1
                 continue
-            build_shard(a.out, x8, y8, a.workers, a.threads, cache, a.max_lat,
-                        log=lambda s: print(s, flush=True), pool=pool)
+            try:
+                build_shard(a.out, x8, y8, a.workers, a.threads, cache, a.max_lat,
+                            log=lambda s: print(s, flush=True), pool=pool)
+            except FileNotFoundError as e:      # (a scene's file gone since it was chosen: this shard only)
+                failed.append(f"{x8},{y8}")
+                print(f"shard {x8},{y8}: not built, missing at the source: {e}", flush=True)
     finally:
         if pool is not None:
             pool.shutdown()
+    if failed:
+        print(f"{len(failed)} shards not built: {' '.join(failed)}", flush=True)
+        return 1
     if left:
         print(f"{left} shards left for a later run (deadline)", flush=True)
         return 75
