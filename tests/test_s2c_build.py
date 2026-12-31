@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""build_s2c_packs.py's memory: a tile's looks taken in pieces and a few scenes at a time give the same composite.
+"""build_s2c_packs.py's memory: a tile's looks taken in pieces and a few scenes at a time give the same composite;
+and scenes whose files are gone from the bucket.
 Needs numpy and Pillow (tools/s2c_pins.json); no network. python3 tests/test_s2c_build.py"""
 import os
 import sys
@@ -78,6 +79,51 @@ class S2cMemoryTest(unittest.TestCase):
         self.assertEqual(b.pack_mb(x, y, {}), 0)
         self.assertLess(b.pack_mb(x, y, few), b.pack_mb(x, y, many))
         self.assertLess(b.pack_mb(x, y, many), b.PACK_MB + 120 * 2100 * 2100 * 7 / 1e6)
+
+
+class S2cMissingFilesTest(unittest.TestCase):
+    def setUp(self):
+        self.real = {k: getattr(b, k) for k in ("stac_all", "get_range", "build_shard", "tiles_for_shard")}
+
+    def tearDown(self):
+        for k, v in self.real.items():
+            setattr(b, k, v)
+
+    def item(self, day, cloud):
+        return {"id": f"S2B_T58UFF_202508{day:02d}T235614_L2A", "properties": {
+            "datetime": f"2025-08-{day:02d}T23:56:14Z", "eo:cloud_cover": cloud, "s2:nodata_pixel_percentage": 0,
+            "s2:product_uri": f"S2B_MSIL2A_202508{day:02d}T235614_N0511_R116_T58UFF.SAFE",
+            "s2:processing_baseline": "05.11", "proj:epsg": 32658}}
+
+    def scenes(self, gone):
+        """The scenes chosen of 30 items (the clearer the earlier in August) when the files in gone are missing."""
+        b.stac_all = lambda body: [self.item(d, d) for d in range(1, 31)]
+        b.get_range = lambda host, path, a, z: None if any(g in path for g in gone) else b"I"
+        return [s["id"] for s in b.tile_scenes("MGRS-58UFF")["scenes"]]
+
+    def test_a_scene_without_files_gives_its_place_to_the_next(self):
+        every = self.scenes(())
+        self.assertGreater(len(every), 2)
+        self.assertEqual(every[1], self.item(2, 2)["id"])
+        for gone in ("20250802T235614_L2A/", "20250802T235614_L2A/B02.tif", "20250802T235614_L2A/SCL.tif"):
+            got = self.scenes((gone,))
+            self.assertEqual(got[:len(every) - 1], every[:1] + every[2:], gone)
+            self.assertEqual(len(got), len(every), gone)
+
+    def test_a_shard_with_a_missing_file_does_not_stop_the_others(self):
+        asked = []
+
+        def build(out, x, y, *a, **k):
+            asked.append((x, y))
+            if (x, y) == (246, 82):
+                raise FileNotFoundError("/a/B04.tif")
+        b.build_shard = build
+        argv, sys.argv = sys.argv, ["x", "/nowhere", "--shards", "221,81 246,82 34,84", "--workers", "1"]
+        try:
+            self.assertEqual(b.main(), 1)
+        finally:
+            sys.argv = argv
+        self.assertEqual(asked, [(221, 81), (246, 82), (34, 84)])
 
 
 if __name__ == "__main__":
