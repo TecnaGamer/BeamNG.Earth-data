@@ -101,6 +101,18 @@ BeamNG.Earth's `tools/build_lod2_roofs.py` (PR #872, Henner4746). 13 states, 65.
 dl-de/by-2-0, dl-de/zero-2.0 and CC BY 4.0, with each state's attribution in `lod2/ATTRIBUTION.md`. The data
 workflow unpacks the release's `lod2.tar` into the site.
 
+### lod2/r3/: the same with the ridge, 15 states (static, release "lod2-r3-data"; shards on the tile host only)
+
+Revision 3 (Henner4746): also `ridge` (uint8, the ridge's azimuth in whole degrees from north, 255 none), fewer roofs
+without a shape, Saarland and Schleswig-Holstein added. 677 shards, 68.5 million records, 472 MB. `static/lod2/r3/` holds
+its manifest, the SHA-256 of every shard and each state's attribution. `.github/workflows/lod2-r3.yml` (by hand) takes the
+shards from the release's `lod2-r3.tar` to `data/lod2/r3/<key>/` on the tile host, reads every one back and uploads the
+manifest last (`tools/lod2_r3.py`). `rail.yml` puts `lod2/r3/manifest.json` and `lod2/r3/ATTRIBUTION.md` on Pages in every
+deploy once that copy is whole. To do so without the weekly builds (two to six hours): run it by hand with `site_only`, which
+puts the site together from the last builds and deploys only when every other dataset is exactly what Pages serves now
+(`tools/site_same.py`). `lod2/` itself stays for the versions of BeamNG.Earth that read it: do not change its
+`ATTRIBUTION.md` either, its address on the tile host is made of a hash of its files.
+
 ## deroads/: Germany's surveyed roads (static, release "deroads-data")
 
 `deroads/<x>/<y>.npz` per zoom-10 tile: the German states' official road axes (ATKIS Basis-DLM, from basemap.de's

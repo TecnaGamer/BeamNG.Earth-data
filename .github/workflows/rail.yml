@@ -9,6 +9,11 @@ on:
   schedule:
     - cron: "17 3 * * 5"            # Fridays 03:17 UTC (a new planet appears on Thursdays)
   workflow_dispatch:
+    inputs:
+      site_only:
+        description: "build nothing: the site again from the last builds, for a new static dataset (lod2/r3)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read   # (every job; site and deploy add theirs: the build jobs, which run pip's packages and code fetched
@@ -20,6 +25,8 @@ concurrency:
 
 jobs:
   planet:
+    # (site_only: the jobs without needs are left out here, every other build and publish job with them)
+    if: ${{ !inputs.site_only }}
     runs-on: ubuntu-latest
     outputs:
       url: ${{ steps.planet.outputs.url }}
@@ -191,6 +198,7 @@ jobs:
     # GB in all, over Pages' 1 GB; each under the 512 MB Cloudflare's free plan caches) go to the tile host (R2 behind
     # tiles.tgforever.net) under a key of their own build, never overwritten; only the manifest is published on
     # Pages, pointing at them. Optional: without it the server reads the Layercake file as before.
+    if: ${{ !inputs.site_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -269,6 +277,7 @@ jobs:
     # server keeps reading the build it started on), each checked against the manifest's SHA-256 first; only the
     # manifest is published on Pages, pointing at them, after the parts. Optional: without it the towers are drawn as
     # before.
+    if: ${{ !inputs.site_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -542,6 +551,7 @@ jobs:
     # build's parts in a folder of their own
     # (tallbld/<key>/, never overwritten), each checked against the manifest's size and SHA-256 first, the manifest on
     # Pages pointing at them, after the parts. Optional: without it there are no buildings past the skyline.
+    if: ${{ !inputs.site_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -803,7 +813,9 @@ jobs:
     # (the sign shards, the OSM road tags and the stations are optional: a failed signs / osmtags / stations job leaves
     # them out, the rail and lane data still publish; osmyears, osmcolours and osmareas likewise; a failed build job
     # skips its publish job, which waits for it)
-    if: ${{ !cancelled() && needs.rail_publish.result == 'success' && needs.lanes_publish.result == 'success' }}
+    # (site_only, by hand on main: no build job ran; every dataset is its last good artifact, and tools/site_same.py
+    # stops the deploy when any of them is not exactly what Pages serves now)
+    if: ${{ !cancelled() && ((inputs.site_only && github.ref == 'refs/heads/main') || (needs.rail_publish.result == 'success' && needs.lanes_publish.result == 'success')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -812,7 +824,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
+      - if: ${{ !inputs.site_only }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
         with:
           path: parts
           # (every artifact of this run but the builds handed to the publish jobs, <name>-build: their parts are on
@@ -821,11 +834,15 @@ jobs:
       - name: Site
         env:
           GH_TOKEN: ${{ github.token }}
+          SITE_ONLY: ${{ inputs.site_only }}
         run: |
-          mkdir -p site
+          mkdir -p site parts
           # an optional job that failed this time: its last good artifact from an earlier run instead (a deploy
           # replaces the whole site, so a failed signs job took the sign shards off Pages from 2026-11-13 on)
-          for n in signs osmtags osmyears osmcolours osmareas tallbld stations routes drive fra; do
+          # (site_only: the rail and lane data too)
+          LAST="signs osmtags osmyears osmcolours osmareas tallbld stations routes drive fra"
+          if [ "$SITE_ONLY" = true ]; then LAST="rail lanes $LAST"; fi
+          for n in $LAST; do
             [ -d "parts/$n" ] && continue
             id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$n&per_page=20" -q '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty' || true)
             if [ -n "$id" ] && gh run download "$id" -R "$GITHUB_REPOSITORY" -n "$n" -D "parts/$n"; then
@@ -940,6 +957,15 @@ jobs:
             fi
           fi
           du -sh site
+      - name: "lod2/r3: Germany's measured roofs, revision 3: the manifest and licences, the shards on the tile host only"
+        # (static/lod2/r3 of this repo, uploaded by lod2-r3.yml; after the mirror, which never sees it. lod2/, the shards
+        # released versions read, stays as it is. In every deploy: one without it would take the manifest off Pages.
+        # No secrets in this step.)
+        run: |
+          python3 -I tools/lod2_r3.py site site || echo "::warning::lod2/r3: not published this run"
+      - name: "site_only: every dataset exactly as Pages serves it now, or no deploy"
+        if: ${{ inputs.site_only }}
+        run: python3 -I tools/site_same.py site
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa   # v3
         with:
           path: site
